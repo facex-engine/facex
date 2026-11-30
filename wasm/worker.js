@@ -54,6 +54,8 @@ onmessage = async function(e) {
       postMessage({ type: 'pipeline', faces: f, emb, detMs, embMs }, emb ? [emb.buffer] : []);
       break;
     }
+    default:
+      throw new Error('Unknown worker command');
     }
   } catch (error) {
     postMessage({type: 'error', message: error.message});

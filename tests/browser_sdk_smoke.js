@@ -52,6 +52,8 @@ async () => {
   }
   try {
     check((await send({type: 'init', ...urls})).type === 'ready', 'Worker load');
+    const unknown = await send({type: 'unknown'}).then(() => null, error => error.message);
+    check(unknown === 'Unknown worker command', 'Unknown commands receive an error reply');
     const reply = await send({type: 'detect', pixels: raw, W: 160, H: 160});
     check(reply.faces.length === 1 && reply.faces[0].score === faces[0].score, 'Worker detection');
     const {emb} = await send({type: 'embed', pixels: new Float32Array(112 * 112 * 3)});
