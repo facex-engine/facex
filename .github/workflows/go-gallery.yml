@@ -87,6 +87,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Check blink history after face loss
+        run: node tests/liveness_reset.js
       - name: Build native libraries and examples
         run: |
           make -j2 all cli-fp32 libfacex.so mfn-cli mfn-example check
