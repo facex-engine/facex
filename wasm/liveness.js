@@ -29,7 +29,7 @@ class LivenessDetector {
    */
   update(face) {
     if (!face) {
-      this._history = [];
+      this.reset();
       return { alive: false, confidence: 0, reason: 'No face' };
     }
 
