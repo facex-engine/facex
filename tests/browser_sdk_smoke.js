@@ -2,6 +2,22 @@ async () => {
   function check(condition, message) {
     if (!condition) throw new Error(message);
   }
+  const noAllocation = {
+    _malloc() { throw new Error('Invalid frame reached the WASM allocator'); }
+  };
+  for (const [width, height, bytes] of [
+    [0, 2, 0], [2, 0, 0], [-2, -3, 18], [1.5, 2, 9], [2, 1.5, 9],
+    ['2', 3, 18], [NaN, 2, 0], [2, Infinity, 0], [65536, 65536, 0]
+  ]) {
+    let rejected = false;
+    try {
+      facexDetectPixels({det: noAllocation}, new Uint8Array(bytes), width, height);
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      rejected = true;
+    }
+    check(rejected, 'Invalid RGB dimensions ' + width + ' by ' + height);
+  }
   check(checkWasmSimd(), 'SIMD support');
   const urls = {detWeightsUrl: '/det.bin', embWeightsUrl: '/emb.bin', wasmBaseUrl: '/wasm'};
   const sdk = new FaceXSDK(urls);
@@ -54,6 +70,10 @@ async () => {
     check((await send({type: 'init', ...urls})).type === 'ready', 'Worker load');
     const reply = await send({type: 'detect', pixels: raw, W: 160, H: 160});
     check(reply.faces.length === 1 && reply.faces[0].score === faces[0].score, 'Worker detection');
+    const padded = new Uint8Array(160 * 192 * 3);
+    padded.set(raw);
+    const portrait = await send({type: 'detect', pixels: padded, W: 160, H: 192});
+    check(portrait.faces.length === 1, 'Rectangular RGB frame');
     const {emb} = await send({type: 'embed', pixels: new Float32Array(112 * 112 * 3)});
     check(emb.length === 512 && emb.some(x => x !== 0), 'Worker embedding');
   } finally {
