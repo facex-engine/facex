@@ -40,7 +40,14 @@ async function loadFaceXEngines(options = {}) {
 }
 
 function facexDetectPixels(engines, rgb, width, height) {
-  if (!(rgb instanceof Uint8Array) || rgb.length !== width * height * 3) {
+  if (!Number.isSafeInteger(width) || width <= 0 || !Number.isSafeInteger(height) || height <= 0) {
+    throw new RangeError('RGB dimensions must be positive integers');
+  }
+  const byteLength = width * height * 3;
+  if (byteLength > 0xffffffff) {
+    throw new RangeError('RGB frame exceeds the WASM allocation limit');
+  }
+  if (!(rgb instanceof Uint8Array) || rgb.length !== byteLength) {
     throw new TypeError('Expected packed RGB bytes for the detector');
   }
   const {det, detector} = engines;
