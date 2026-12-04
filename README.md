@@ -91,6 +91,21 @@ On a Linux CI runner, eight live native EdgeFace handles, each warmed with one e
 
 The embedding commands process complete frames until EOF. Each little-endian request is 150,528 bytes and each reply is 2,048 bytes. Keep diagnostics on stderr.
 
+### Measure native inference under load
+
+The XS loader releases redundant projection storage after packing the matrices. The allocator may keep some pages, and startup still needs the full file. Measure resident memory after warming each worker. AVX-512 builds also reuse input values across adjacent matrix panels and accumulate depthwise convolutions in registers for the four XS channel sizes.
+
+To measure the Go pool with one and four simultaneous callers, run the following from the repository root with the XS weights installed.
+
+```sh
+make cli cli-fp32
+export FACEX_POOL_TEST_WEIGHTS="$PWD/data/edgeface_xs_fp32.bin"
+export FACEX_POOL_TEST_EXE="$PWD/facex-cli"
+(cd go/facex && go test -run '^$' -bench '^BenchmarkNativePool$' -benchtime=400x -count=5)
+```
+
+Repeat with `FACEX_POOL_TEST_EXE` pointing to `facex-cli-fp32` for the FP32 build. The benchmark reports embeddings per second and per-request median and p95 latency in milliseconds. It uses a prepared input and includes Go transport and native inference. Camera capture, face detection and gallery search are outside the timer.
+
 ## Models and measurements
 
 The released **facex_nano.onnx** has input **input [1,3,112,112]** and output **embedding [1,256]**. Use five-point ArcFace alignment and planar RGB float32. The training and evaluation scripts convert each 8-bit channel with `(pixel - 127.5) / 128.0`. The graph applies L2 normalization. The original release notes listed 512 dimensions. The hash above identifies the 256-dimensional artifact. [Tagged source](https://github.com/facex-engine/facex/tree/88465996e4cdd2e26d2169f5434bfa608a447b42) · [MobileFaceNet guide](MFN_README.md)

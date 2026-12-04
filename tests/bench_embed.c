@@ -12,11 +12,20 @@ static double now_ms(void) {
     QueryPerformanceFrequency(&f); QueryPerformanceCounter(&c);
     return (double)c.QuadPart / f.QuadPart * 1000.0;
 }
+#else
+#include <time.h>
+static double now_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000.0 + t.tv_nsec / 1e6;
+}
 #endif
 
 int main(int argc, char** argv) {
     const char* weights = argc > 1 ? argv[1] : "data/edgeface_xs_fp32.bin";
     int loops = argc > 2 ? atoi(argv[2]) : 100;
+
+    if (loops < 1) return 2;
 
     printf("FaceX Embedding Benchmark\n");
     FaceX* fx = facex_init(weights, NULL, NULL);
@@ -28,13 +37,15 @@ int main(int argc, char** argv) {
     float emb[512];
 
     /* Warmup */
-    for (int i = 0; i < 5; i++) facex_embed(fx, input, emb);
+    for (int i = 0; i < 5; i++) {
+        if (facex_embed(fx, input, emb) != 0) goto failed;
+    }
 
     /* Benchmark */
     double best = 1e9, total = 0;
     for (int i = 0; i < loops; i++) {
         double t0 = now_ms();
-        facex_embed(fx, input, emb);
+        if (facex_embed(fx, input, emb) != 0) goto failed;
         double dt = now_ms() - t0;
         if (dt < best) best = dt;
         total += dt;
@@ -47,4 +58,9 @@ int main(int argc, char** argv) {
 
     facex_free(fx);
     return 0;
+
+failed:
+    fprintf(stderr, "Embedding failed\n");
+    facex_free(fx);
+    return 1;
 }
