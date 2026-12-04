@@ -51,6 +51,8 @@ Classic script tags load in this order:
 
 Append `liveness.js` to use the optional motion heuristic. Five detector landmarks provide a coarse motion signal. Evaluate presentation-attack detection separately for an authentication deployment.
 
+The local demo requires one visible face. Pause keeps the camera and reference available. Clear Reference removes the saved crop and embedding. Turn Camera Off also stops the stream. Hiding the tab pauses verification. Leaving the page releases the camera and models. The displayed similarity is a cosine score, not a probability.
+
 ## API and data contracts
 
 | Method or setting | Contract |
@@ -61,8 +63,11 @@ Append `liveness.js` to use the optional motion heuristic. Five detector landmar
 | `embed(imageData)` | Aligned 112 × 112 RGBA ImageData → 512 floats |
 | `process(source)` | Returns `faces`, `embeddings` and elapsed `ms` from one captured frame |
 | `captureReference(source)` | Returns the first face, its embedding and an independently owned aligned canvas, or `null` |
-| `verify(source, reference)` | Scores the first detected face. `noFace` identifies empty frames. `threshold` defaults to 0.3 and is configurable |
+| `verify(source, reference)` | Scores the first detected face. `noFace` identifies empty frames. `threshold` defaults to 0.3 and accepts finite values in [-1, 1]. A scored frame includes `detectMs`, `embedMs` and total `ms` |
+| `singleFaceOnly` | Defaults to false. When enabled, multiple faces make capture return `null` and verification return `multipleFaces: true` and `match: false`. `process` still returns every face |
 | `cosSim(a,b)` | Cosine similarity in `[-1,1]` for 512-component inputs, zero for a zero vector |
+
+The alignment helper accepts either the flat ten coordinates in `face.kps` or five coordinate pairs.
 
 The worker accepts `init` with optional absolute weight URLs, `detect` with interleaved RGB bytes or normalized HWC float32, and `embed` with 112 × 112 normalized HWC float32. Wait for `ready`. Error replies contain a `message`. [Worker protocol](worker.js) · [TypeScript declarations](index.d.ts)
 

@@ -11,7 +11,7 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; b
 .header { text-align: center; padding: 24px 16px 8px; }
 .header h1 { font-size: 24px; color: #fff; }
 .header h1 span { color: #10b981; }
-.header p { color: #555; font-size: 13px; margin-top: 4px; }
+.header p { color: #aaa; font-size: 13px; margin-top: 4px; }
 
 .status { text-align: center; padding: 8px; font-size: 13px; transition: color 0.3s; }
 .status.loading { color: #f59e0b; }
@@ -29,9 +29,9 @@ canvas.overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%;
 .controls { display: flex; gap: 8px; justify-content: center; margin-bottom: 12px; flex-wrap: wrap; }
 .btn { padding: 10px 20px; border-radius: 8px; font-size: 14px; font-weight: 600; cursor: pointer; border: none; transition: all 0.15s; }
 .btn:active { transform: scale(0.97); }
-.btn-go { background: #10b981; color: #fff; }
-.btn-go:hover { background: #059669; }
-.btn-stop { background: #ef4444; color: #fff; }
+.btn-go { background: #10b981; color: #031710; }
+.btn-go:hover { background: #34d399; }
+.btn-stop { background: #ef4444; color: #150303; }
 .btn-sec { background: #222; color: #aaa; border: 1px solid #333; }
 .btn-sec:hover { background: #333; }
 .btn:disabled { background: #1a1a1a; color: #444; cursor: not-allowed; border-color: #1a1a1a; }
@@ -43,12 +43,12 @@ canvas.overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%;
 .result-bar { text-align: center; padding: 14px; margin: 10px 0; border-radius: 10px; font-size: 15px; font-weight: 600; transition: all 0.2s; }
 .result-bar.match { background: #052e16; color: #10b981; border: 1px solid #166534; }
 .result-bar.nomatch { background: #1c0a0a; color: #ef4444; border: 1px solid #7f1d1d; }
-.result-bar.idle { background: #111; color: #555; border: 1px solid #222; }
+.result-bar.idle { background: #111; color: #aaa; border: 1px solid #222; }
 
 .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 10px 0; }
 .stat { text-align: center; background: #111; border-radius: 8px; padding: 8px 4px; border: 1px solid #1a1a1a; }
 .stat-val { font-size: 18px; font-weight: 700; color: #10b981; }
-.stat-label { font-size: 10px; color: #555; text-transform: uppercase; letter-spacing: 0.5px; }
+.stat-label { font-size: 10px; color: #aaa; text-transform: uppercase; letter-spacing: 0.5px; }
 
 .liveness-bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: #111; border-radius: 8px; margin: 8px 0; border: 1px solid #222; }
 .liveness-dot { width: 10px; height: 10px; border-radius: 50%; background: #ef4444; transition: background 0.3s; }
@@ -57,7 +57,7 @@ canvas.overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%;
 
 .info { background: #0d0d0d; border: 1px solid #1a1a1a; border-radius: 10px; padding: 14px; margin-top: 16px; }
 .info h3 { font-size: 13px; color: #999; margin-bottom: 8px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; }
-.info p { font-size: 12px; color: #555; line-height: 1.6; margin-bottom: 4px; }
+.info p { font-size: 12px; color: #aaa; line-height: 1.6; margin-bottom: 4px; }
 .info code { background: #1a1a1a; padding: 1px 4px; border-radius: 3px; color: #10b981; font-size: 11px; }
 
 .error-msg { text-align: center; padding: 16px; background: #1c0a0a; border: 1px solid #7f1d1d; border-radius: 10px; margin: 12px 0; color: #ef4444; font-size: 13px; display: none; }
@@ -70,8 +70,8 @@ canvas.overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%;
   <p>Local face detection and recognition with WebAssembly.</p>
 </div>
 
-<div id="status" class="status loading">Checking browser support...</div>
-<div id="errorMsg" class="error-msg"></div>
+<div role="status" id="status" class="status loading">Checking browser support...</div>
+<div role="alert" id="errorMsg" class="error-msg"></div>
 
 <div class="main">
   <div class="video-wrap" id="videoWrap">
@@ -83,15 +83,18 @@ canvas.overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%;
     <button id="btnStart" class="btn btn-go" disabled>Start Camera</button>
     <button id="btnCapture" class="btn btn-sec" disabled>Set Reference</button>
     <button id="btnVerify" class="btn btn-go" disabled style="display:none">Verify</button>
-    <button id="btnStop" class="btn btn-stop" style="display:none">Stop</button>
+    <button id="btnStop" class="btn btn-stop" style="display:none">Pause</button>
+    <button id="btnCameraOff" class="btn btn-stop" hidden>Turn Camera Off</button>
+    <button id="btnRetry" class="btn btn-sec" hidden>Retry Loading</button>
   </div>
 
   <div id="refBar" class="ref-bar" style="display:none">
     <canvas id="refCanvas" width="112" height="112"></canvas>
-    <div><div class="label">Reference face</div></div>
+    <span>Reference face</span>
+    <button id="btnClear" class="btn btn-sec">Clear Reference</button>
   </div>
 
-  <div id="resultBar" class="result-bar idle">Load engine to begin</div>
+  <div role="status" id="resultBar" class="result-bar idle">Load engine to begin</div>
 
   <div id="livenessBar" class="liveness-bar" style="display:none">
     <div id="livenessDot" class="liveness-dot"></div>
@@ -101,7 +104,7 @@ canvas.overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%;
   <div id="statsGrid" class="stats" style="display:none">
     <div class="stat"><div class="stat-val" id="vDet">—</div><div class="stat-label">Detect</div></div>
     <div class="stat"><div class="stat-val" id="vEmb">—</div><div class="stat-label">Embed</div></div>
-    <div class="stat"><div class="stat-val" id="vSim">—</div><div class="stat-label">Match</div></div>
+    <div class="stat"><div class="stat-val" id="vSim">—</div><div class="stat-label">Cosine</div></div>
     <div class="stat"><div class="stat-val" id="vFps">—</div><div class="stat-label">FPS</div></div>
   </div>
 
@@ -109,8 +112,8 @@ canvas.overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%;
     <h3>How it works</h3>
     <p><code>detect.wasm</code> runs the YuNet face detector.</p>
     <p><code>facex.wasm</code> computes 512-component EdgeFace XS embeddings.</p>
-    <p>5-point alignment ensures accurate matching at any head angle.</p>
-    <p>Both model files are cached after their first successful download.</p>
+    <p>Keep one face in view. The demo compares cosine similarity with a threshold of 0.3.</p>
+    <p>The browser caches model files when storage is available. Turning the camera off clears the reference.</p>
   </div>
 </div>
 
@@ -129,80 +132,56 @@ const ctx = overlay.getContext('2d');
 const refCanvas = $('refCanvas');
 const refCtx = refCanvas.getContext('2d', { willReadFrequently: true });
 
-const sdk = new FaceXSDK();
-let refEmb = null, running = false;
+const sdk = new FaceXSDK({singleFaceOnly: true});
 const liveness = new LivenessDetector();
+let reference = null;
+let cameraSession = 0;
+let loadSession = 0;
+let running = false;
+let frameHandle = null;
+let previousTime = -1;
+let fpsStart = 0;
+let frames = 0;
+const videoFrames = typeof video.requestVideoFrameCallback === 'function';
 
-// Reusable canvases
-const srcCv = document.createElement('canvas');
-const srcCtx = srcCv.getContext('2d', { willReadFrequently: true });
-const cropCv = document.createElement('canvas');
-cropCv.width = 112; cropCv.height = 112;
-const cropCtxA = cropCv.getContext('2d', { willReadFrequently: true });
+function result(message, state = 'idle') {
+  if ($('resultBar').textContent !== message) $('resultBar').textContent = message;
+  $('resultBar').className = 'result-bar ' + state;
+}
 
-// ===== Init =====
+function status(message, state) {
+  $('status').textContent = message;
+  $('status').className = 'status ' + state;
+  $('errorMsg').style.display = 'none';
+}
+
+function showError(message) {
+  status('Error', 'error');
+  $('errorMsg').textContent = message;
+  $('errorMsg').style.display = 'block';
+}
+
 async function init() {
-  const s = $('status');
-  if (!checkWasmSimd()) {
-    const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent);
-    showError(isIOS
-      ? 'WebAssembly SIMD not supported in this browser. On iOS, use Safari (not Chrome).'
-      : 'WebAssembly SIMD not supported. Use Chrome 91+, Firefox 89+, or Safari 16.4+.');
-    return;
-  }
+  const session = ++loadSession;
+  $('btnRetry').hidden = true;
+  $('btnStart').disabled = true;
+  if (!checkWasmSimd()) return showError('This browser needs WebAssembly SIMD support.');
+  if (!navigator.mediaDevices?.getUserMedia) return showError('Camera access requires HTTPS or localhost and a compatible browser.');
   try {
-    s.textContent = 'Loading engines...'; s.className = 'status loading';
-    sdk.onProgress = message => { s.textContent = message; };
+    status('Loading engines...', 'loading');
     await sdk.load();
-    s.textContent = 'Ready'; s.className = 'status ready';
+    if (session !== loadSession) return;
+    status('Ready', 'ready');
     $('btnStart').disabled = false;
-    $('resultBar').textContent = 'Click "Start Camera" to begin';
-  } catch(e) { showError(e.message); }
+    result('Start the camera to capture a reference.');
+  } catch (error) {
+    if (session !== loadSession) return;
+    showError(error.message);
+    $('btnRetry').hidden = false;
+  }
 }
+$('btnRetry').onclick = init;
 
-function showError(msg) {
-  $('status').textContent = 'Error'; $('status').className = 'status error';
-  $('errorMsg').textContent = msg; $('errorMsg').style.display = 'block';
-}
-
-// ===== Camera =====
-$('btnStart').onclick = async () => {
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 320, height: 240, facingMode: 'user' }});
-    video.srcObject = stream;
-    video.onloadedmetadata = () => { overlay.width = video.videoWidth; overlay.height = video.videoHeight; };
-    $('btnStart').disabled = true; $('btnStart').style.display = 'none';
-    $('btnCapture').disabled = false;
-    $('resultBar').textContent = 'Look at camera and click "Set Reference"';
-  } catch(e) { showError('Camera access denied: ' + e.message); }
-};
-
-// ===== Detect =====
-function runDetect() {
-  const start = performance.now();
-  const faces = sdk.detect(video);
-  return {faces, detMs: performance.now() - start};
-}
-
-function runEmbed(image) {
-  const start = performance.now();
-  const emb = sdk.embed(image);
-  return {emb, embMs: performance.now() - start};
-}
-
-function cosSim(a, b) { return sdk.cosSim(a, b); }
-
-// ===== Align + Crop =====
-function alignAndCrop(face) {
-  const W = video.videoWidth, H = video.videoHeight;
-  srcCv.width = W; srcCv.height = H;
-  srcCtx.drawImage(video, 0, 0);
-  const kps5 = [];
-  for (let i=0; i<5; i++) kps5.push([face.kps[i*2], face.kps[i*2+1]]);
-  return alignFace(srcCtx, W, H, kps5, cropCtxA);
-}
-
-// ===== Draw =====
 function drawFaces(faces, isMatch) {
   ctx.clearRect(0,0,overlay.width,overlay.height);
   for (const f of faces) {
@@ -214,74 +193,182 @@ function drawFaces(faces, isMatch) {
   }
 }
 
-// ===== Capture Reference =====
-$('btnCapture').onclick = () => {
-  const { faces } = runDetect();
-  if (!faces.length) { $('resultBar').textContent = 'No face detected — look at camera'; $('resultBar').className = 'result-bar nomatch'; return; }
-  const aligned = alignAndCrop(faces[0]);
-  refCtx.putImageData(aligned, 0, 0);
-  const { emb } = runEmbed(aligned);
-  refEmb = emb;
-  $('refBar').style.display = 'flex';
-  $('btnVerify').style.display = 'inline-block'; $('btnVerify').disabled = false;
-  $('resultBar').textContent = 'Reference set. Click "Verify".'; $('resultBar').className = 'result-bar idle';
-  drawFaces(faces);
-  liveness.reset();
-};
-
-// ===== Verify Loop =====
-$('btnVerify').onclick = () => {
-  running = true;
-  $('btnVerify').style.display = 'none'; $('btnStop').style.display = 'inline-block';
-  $('btnCapture').disabled = true;
-  $('statsGrid').style.display = 'grid'; $('livenessBar').style.display = 'flex';
-  loop();
-};
-$('btnStop').onclick = () => {
-  running = false;
-  $('btnStop').style.display = 'none'; $('btnVerify').style.display = 'inline-block'; $('btnVerify').disabled = false;
-  $('btnCapture').disabled = false;
-  ctx.clearRect(0,0,overlay.width,overlay.height);
+function clearMeasurements() {
+  drawFaces([]);
   $('videoWrap').className = 'video-wrap';
-};
-
-function loop() {
-  if (!running) return;
-  const tAll = performance.now();
-  const { faces, detMs } = runDetect();
-
-  if (!faces.length) {
-    drawFaces([]);
-    $('resultBar').textContent = 'No face detected'; $('resultBar').className = 'result-bar idle';
-    $('videoWrap').className = 'video-wrap';
-    $('vDet').textContent = detMs.toFixed(0)+'ms';
-    liveness.update(null);
-    requestAnimationFrame(loop); return;
-  }
-
-  const aligned = alignAndCrop(faces[0]);
-  const { emb, embMs } = runEmbed(aligned);
-  const sim = cosSim(refEmb, emb);
-  const match = sim > 0.3;
-  const totalMs = performance.now() - tAll;
-
-  // Liveness
-  const live = liveness.update(faces[0]);
-  $('livenessDot').className = 'liveness-dot' + (live.alive ? ' live' : '');
-  $('livenessText').textContent = live.reason;
-
-  drawFaces(faces, match);
-  $('resultBar').textContent = match ? `MATCH — ${(sim*100).toFixed(1)}%` : `NO MATCH — ${(sim*100).toFixed(1)}%`;
-  $('resultBar').className = 'result-bar ' + (match ? 'match' : 'nomatch');
-  $('videoWrap').className = 'video-wrap ' + (match ? 'match' : 'nomatch');
-  $('vDet').textContent = detMs.toFixed(0)+'ms';
-  $('vEmb').textContent = embMs.toFixed(0)+'ms';
-  $('vSim').textContent = (sim*100).toFixed(1)+'%';
-  $('vFps').textContent = (1000/totalMs).toFixed(0);
-
-  requestAnimationFrame(loop);
+  $('livenessDot').className = 'liveness-dot';
+  $('livenessText').textContent = 'Waiting for one face';
+  for (const id of ['vDet', 'vEmb', 'vSim', 'vFps']) $(id).textContent = '—';
+  liveness.reset();
+  frames = 0;
+  fpsStart = performance.now();
 }
 
+function pause() {
+  running = false;
+  if (frameHandle !== null) {
+    if (videoFrames) video.cancelVideoFrameCallback(frameHandle);
+    else cancelAnimationFrame(frameHandle);
+    frameHandle = null;
+  }
+  clearMeasurements();
+  $('btnStop').style.display = 'none';
+  $('btnVerify').style.display = reference ? 'inline-block' : 'none';
+  $('btnCapture').disabled = !video.srcObject;
+  $('statsGrid').style.display = $('livenessBar').style.display = 'none';
+  result('Verification paused.');
+}
+
+function clearReference() {
+  reference = null;
+  pause();
+  refCtx.clearRect(0, 0, 112, 112);
+  $('refBar').style.display = 'none';
+  result('Keep one face in view and select Set Reference.');
+}
+
+function stopCamera() {
+  cameraSession++;
+  for (const track of video.srcObject?.getTracks() || []) track.stop();
+  video.srcObject = null;
+  clearReference();
+  $('btnCameraOff').hidden = true;
+  $('btnStart').style.display = 'inline-block';
+  $('btnStart').disabled = !sdk.ready;
+  status('Camera off', 'ready');
+  result('Camera off.');
+}
+
+$('btnCameraOff').onclick = stopCamera;
+$('btnClear').onclick = clearReference;
+$('btnStop').onclick = pause;
+video.onresize = () => {
+  overlay.width = video.videoWidth;
+  overlay.height = video.videoHeight;
+};
+
+$('btnStart').onclick = async () => {
+  const session = ++cameraSession;
+  $('btnStart').disabled = true;
+  $('btnCameraOff').hidden = false;
+  status('Starting camera...', 'loading');
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: {width: 320, height: 240, facingMode: 'user'}
+    });
+    if (session !== cameraSession) {
+      stream.getTracks().forEach(track => track.stop());
+      return;
+    }
+    video.srcObject = stream;
+    for (const track of stream.getVideoTracks()) {
+      track.onended = () => {
+        if (session !== cameraSession) return;
+        stopCamera();
+        showError('Camera disconnected. Start it again to continue.');
+      };
+    }
+    await video.play();
+    if (session !== cameraSession) return;
+    $('btnStart').style.display = 'none';
+    $('btnCapture').disabled = false;
+    status('Camera on', 'ready');
+    result('Keep one face in view and select Set Reference.');
+  } catch (error) {
+    if (session !== cameraSession) return;
+    stopCamera();
+    showError(error.name === 'NotAllowedError' ? 'Allow camera access and try again.' : error.message);
+  }
+};
+
+$('btnCapture').onclick = () => {
+  try {
+    const capture = sdk.captureReference(video);
+    if (!capture) return result('Keep exactly one face in view and try again.');
+    reference = capture.embedding;
+    refCtx.globalCompositeOperation = 'copy';
+    refCtx.drawImage(capture.alignedCanvas, 0, 0);
+    $('refBar').style.display = 'flex';
+    $('btnVerify').style.display = 'inline-block';
+    $('btnVerify').disabled = false;
+    drawFaces([capture.face]);
+    status('Camera on', 'ready');
+    result('Reference set. Select Verify.');
+  } catch (error) {
+    showError(error.message);
+  }
+};
+
+function scheduleFrame() {
+  frameHandle = videoFrames ? video.requestVideoFrameCallback(loop) : requestAnimationFrame(loop);
+}
+
+$('btnVerify').onclick = () => {
+  if (running || !reference) return;
+  running = true;
+  previousTime = -1;
+  clearMeasurements();
+  status('Camera on', 'ready');
+  $('btnVerify').style.display = 'none';
+  $('btnStop').style.display = 'inline-block';
+  $('btnCapture').disabled = true;
+  $('statsGrid').style.display = 'grid';
+  $('livenessBar').style.display = 'flex';
+  result('Waiting for a frame.');
+  scheduleFrame();
+};
+
+function loop(now) {
+  frameHandle = null;
+  if (!running) return;
+  if (video.readyState < 2 || (!videoFrames && video.currentTime === previousTime)) return scheduleFrame();
+  previousTime = video.currentTime;
+  try {
+    const report = sdk.verify(video, reference);
+    if (report.noFace || report.multipleFaces) {
+      const message = report.multipleFaces ? 'Keep only one face in view.' : 'No face detected.';
+      if ($('resultBar').textContent !== message) {
+        clearMeasurements();
+        result(message);
+      }
+    } else {
+      const live = liveness.update(report.faces[0]);
+      $('livenessDot').className = 'liveness-dot' + (live.alive ? ' live' : '');
+      $('livenessText').textContent = live.reason;
+      drawFaces(report.faces, report.match);
+      const state = report.match ? 'match' : 'nomatch';
+      result(report.match ? 'Match' : 'No match', state);
+      $('videoWrap').className = 'video-wrap ' + state;
+      $('vDet').textContent = report.detectMs.toFixed(1) + ' ms';
+      $('vEmb').textContent = report.embedMs.toFixed(1) + ' ms';
+      $('vSim').textContent = report.similarity.toFixed(3);
+      frames++;
+      if (now - fpsStart >= 1000) {
+        $('vFps').textContent = (1000 * frames / (now - fpsStart)).toFixed(1);
+        frames = 0;
+        fpsStart = now;
+      }
+    }
+  } catch (error) {
+    pause();
+    showError(error.message);
+    return;
+  }
+  scheduleFrame();
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && running) pause();
+});
+window.addEventListener('pagehide', () => {
+  loadSession++;
+  stopCamera();
+  $('btnStart').disabled = true;
+  sdk.close();
+});
+window.addEventListener('pageshow', event => {
+  if (event.persisted) init();
+});
 init();
 </script>
 </body>
