@@ -16,6 +16,8 @@ export interface FaceXOptions {
   wasmBaseUrl?: string;
   /** Cosine similarity threshold for a positive match (default: 0.3) */
   threshold?: number;
+  /** Require exactly one face for verification and reference capture. */
+  singleFaceOnly?: boolean;
   /** URL to detector weights file (default: 'yunet_fp32.bin') */
   detWeightsUrl?: string;
   /** URL to embedder weights file (default: 'edgeface_xs_fp32.bin') */
@@ -62,7 +64,7 @@ export interface ProcessResult {
 export interface VerifyResult {
   /** Whether the face matches the reference embedding */
   match: boolean;
-  /** Cosine similarity between detected and reference embeddings (0 to 1) */
+  /** Cosine similarity between detected and reference embeddings (-1 to 1) */
   similarity: number;
   /** Detected faces */
   faces: Face[];
@@ -72,6 +74,9 @@ export interface VerifyResult {
   ms: number;
   /** True when no face was found in the source */
   noFace?: boolean;
+  multipleFaces?: boolean;
+  detectMs?: number;
+  embedMs?: number;
 }
 
 /** Result from capturing a reference embedding */
@@ -129,6 +134,9 @@ export type FaceSource = HTMLVideoElement | HTMLCanvasElement | HTMLImageElement
  */
 export declare class FaceXSDK {
   constructor(options?: FaceXOptions);
+  threshold: number;
+  singleFaceOnly: boolean;
+  onProgress?: (message: string) => void;
 
   /** Whether the SDK is loaded and ready to use */
   readonly ready: boolean;
@@ -170,7 +178,7 @@ export declare class FaceXSDK {
   /**
    * Capture a reference embedding from the current frame.
    * @param source - Media element to capture from.
-   * @returns Capture result, or null if no face was detected.
+   * @returns Capture result, or null if no eligible face was detected.
    */
   captureReference(source: FaceSource): CaptureResult | null;
 
@@ -226,7 +234,7 @@ export declare function checkBrowserSupport(): string[];
  * @param srcCtx - Source canvas rendering context (full video frame).
  * @param srcW - Source width.
  * @param srcH - Source height.
- * @param kps - 5 keypoints as [[x,y], ...] in source coordinates.
+ * @param kps - Flat detector coordinates or five [x, y] pairs.
  * @param dstCtx - Destination 112x112 canvas rendering context.
  * @returns 112x112 ImageData of the aligned face.
  */
@@ -234,7 +242,7 @@ export declare function alignFace(
   srcCtx: CanvasRenderingContext2D,
   srcW: number,
   srcH: number,
-  kps: [number, number][],
+  kps: number[] | [number, number][],
   dstCtx: CanvasRenderingContext2D
 ): ImageData;
 

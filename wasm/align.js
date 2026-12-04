@@ -55,7 +55,7 @@ function getSimilarityTransform(src, dst) {
  * @param {CanvasRenderingContext2D} srcCtx - source canvas context (video frame)
  * @param {number} srcW - source width
  * @param {number} srcH - source height
- * @param {Array<Array<number>>} kps - 5 keypoints [[x,y], ...] in source coords
+ * @param {number[]|Array<Array<number>>} kps - Flat detector coordinates or five [x, y] pairs
  * @param {CanvasRenderingContext2D} dstCtx - destination 112x112 canvas context
  * @returns {ImageData} - 112x112 aligned face
  */
@@ -63,7 +63,18 @@ function alignFace(srcCtx, srcW, srcH, kps, dstCtx) {
   return alignFacePixels(srcCtx.getImageData(0, 0, srcW, srcH), kps, dstCtx);
 }
 
-function alignFacePixels(frame, kps, dstCtx) {
+function alignFacePixels(frame, kps, dstCtx, paint = true) {
+  if (kps?.length === 10) {
+    const pairs = [];
+    for (let i = 0; i < 10; i += 2) pairs.push([kps[i], kps[i + 1]]);
+    kps = pairs;
+  }
+  if (kps?.length !== 5) throw new RangeError('Expected five landmarks');
+  for (const point of kps) {
+    if (point?.length !== 2 || !Number.isFinite(point[0]) || !Number.isFinite(point[1])) {
+      throw new RangeError('Expected finite landmark pairs');
+    }
+  }
   const srcW = frame.width, srcH = frame.height;
   // We need inverse: for each dst pixel, find src pixel
   const [a, b, tx, ty] = getSimilarityTransform(kps, REF_POINTS);
@@ -113,7 +124,7 @@ function alignFacePixels(frame, kps, dstCtx) {
     }
   }
 
-  dstCtx.putImageData(dstData, 0, 0);
+  if (paint) dstCtx.putImageData(dstData, 0, 0);
   return dstData;
 }
 

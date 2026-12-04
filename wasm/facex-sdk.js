@@ -20,21 +20,27 @@ async function loadFaceXEngines(options = {}) {
     loadWeights(options.detWeightsUrl || 'yunet_fp32.bin', 'detector'),
     loadWeights(options.embWeightsUrl || 'edgeface_xs_fp32.bin', 'embedder'),
   ]);
-  det.FS.writeFile('/det.bin', detBytes);
-  fx.FS.writeFile('/emb.bin', embBytes);
+  if (!detBytes.length || !embBytes.length) throw new Error('Empty model weights');
   let detector = 0, embedder = 0;
   try {
-    detector = det.cwrap('detect_init', 'number', ['string'])('/det.bin');
+    det.FS.writeFile('/det.bin', detBytes);
+    try {
+      detector = det.cwrap('detect_init', 'number', ['string'])('/det.bin');
+    } finally {
+      det.FS.unlink('/det.bin');
+    }
     if (!detector) throw new Error('Detector initialization failed');
-    embedder = fx.cwrap('facex_init', 'number', ['string', 'string', 'string'])('/emb.bin', null, null);
+    fx.FS.writeFile('/emb.bin', embBytes);
+    try {
+      embedder = fx.cwrap('facex_init', 'number', ['string', 'string', 'string'])('/emb.bin', null, null);
+    } finally {
+      fx.FS.unlink('/emb.bin');
+    }
     if (!embedder) throw new Error('Embedder initialization failed');
   } catch (error) {
     if (detector) det._detect_free(detector);
     if (embedder) fx._facex_free(embedder);
     throw error;
-  } finally {
-    det.FS.unlink('/det.bin');
-    fx.FS.unlink('/emb.bin');
   }
   return {det, fx, detector, embedder};
 }
@@ -45,13 +51,17 @@ function facexDetectPixels(engines, rgb, width, height) {
   }
   const {det, detector} = engines;
   const limit = 10;
-  const input = det._malloc(rgb.length), output = det._malloc(limit * 15 * 4);
+  const input = det._malloc(rgb.length);
+  if (!input) throw new Error('Detector allocation failed');
+  let output = 0;
   try {
-    if (!input || !output) throw new Error('Detector allocation failed');
+    output = det._malloc(limit * 15 * 4);
+    if (!output) throw new Error('Detector allocation failed');
     det.HEAPU8.set(rgb, input);
     const count = det._detect_run(detector, input, width, height, output, limit);
-    if (count < 0 || count > limit) throw new Error('Face detection failed');
+    if (!Number.isInteger(count) || count < 0 || count > limit) throw new Error('Face detection failed');
     const values = new Float32Array(det.HEAPU8.buffer, output, count * 15);
+    if (!values.every(Number.isFinite)) throw new Error('Nonfinite face coordinates');
     const faces = [];
     for (let i = 0; i < values.length; i += 15) {
       faces.push({x1: values[i], y1: values[i + 1], x2: values[i + 2], y2: values[i + 3],
@@ -59,7 +69,7 @@ function facexDetectPixels(engines, rgb, width, height) {
     }
     return faces;
   } finally {
-    det._free(output);
+    if (output) det._free(output);
     det._free(input);
   }
 }
@@ -69,14 +79,19 @@ function facexEmbedPixels(engines, pixels) {
     throw new TypeError('Expected a normalized 112 by 112 RGB face');
   }
   const {fx, embedder} = engines;
-  const input = fx._malloc(pixels.byteLength), output = fx._malloc(512 * 4);
+  const input = fx._malloc(pixels.byteLength);
+  if (!input) throw new Error('Embedder allocation failed');
+  let output = 0;
   try {
-    if (!input || !output) throw new Error('Embedder allocation failed');
+    output = fx._malloc(512 * 4);
+    if (!output) throw new Error('Embedder allocation failed');
     fx.HEAPF32.set(pixels, input / 4);
     if (fx._facex_embed(embedder, input, output) !== 0) throw new Error('Embedding failed');
-    return fx.HEAPF32.slice(output / 4, output / 4 + 512);
+    const embedding = fx.HEAPF32.slice(output / 4, output / 4 + 512);
+    if (!embedding.every(Number.isFinite)) throw new Error('Nonfinite embedding');
+    return embedding;
   } finally {
-    fx._free(output);
+    if (output) fx._free(output);
     fx._free(input);
   }
 }
@@ -88,12 +103,16 @@ class FaceXSDK {
       throw new RangeError('detSize must be a positive multiple of 32');
     }
     this.threshold = options.threshold ?? 0.3;
+    this.singleFaceOnly = options.singleFaceOnly ?? false;
     this.detWeightsUrl = options.detWeightsUrl;
     this.embWeightsUrl = options.embWeightsUrl;
     this.wasmBaseUrl = options.wasmBaseUrl;
     this.onProgress = options.onProgress;
     this._engines = null;
     this._loading = null;
+    this._closing = null;
+    this._rgb = null;
+    this._pixels = null;
     this._source = document.createElement('canvas');
     this._sourceCtx = this._source.getContext('2d', {willReadFrequently: true});
     this._detCanvas = document.createElement('canvas');
@@ -104,29 +123,64 @@ class FaceXSDK {
     this._cropCtx = this._crop.getContext('2d');
   }
 
-  get ready() { return !!this._engines; }
+  get threshold() { return this._threshold; }
+
+  set threshold(value) {
+    if (!Number.isFinite(value) || value < -1 || value > 1) {
+      throw new RangeError('Expected a cosine threshold between -1 and 1');
+    }
+    this._threshold = value;
+  }
+
+  get ready() { return !!this._engines && !this._closing; }
 
   load() {
+    if (this._loading) return this._loading;
     if (this.ready) return Promise.resolve(this);
-    if (!this._loading) {
+    const loading = Promise.resolve(this._closing).then(() => {
       this.onProgress?.('Loading engines and weights...');
-      this._loading = loadFaceXEngines(this).then(engines => {
-        this._engines = engines;
+      return loadFaceXEngines(this);
+    }).then(engines => {
+      this._engines = engines;
+      try {
         this.onProgress?.('Ready');
-        return this;
-      }).finally(() => { this._loading = null; });
+      } catch (error) {
+        this._release();
+        throw error;
+      }
+      return this;
+    }).finally(() => {
+      if (this._loading === loading) this._loading = null;
+    });
+    this._loading = loading;
+    return loading;
+  }
+
+  _release() {
+    const engines = this._engines;
+    this._engines = null;
+    this._rgb = this._pixels = null;
+    this._source.width = this._source.height = 0;
+    this._detCtx.clearRect(0, 0, this.detSize, this.detSize);
+    this._cropCtx.clearRect(0, 0, 112, 112);
+    if (engines) {
+      try {
+        engines.det._detect_free(engines.detector);
+      } finally {
+        engines.fx._facex_free(engines.embedder);
+      }
     }
-    return this._loading;
   }
 
   async close() {
-    if (this._loading) await this._loading.catch(() => {});
-    if (this._engines) {
-      const {det, detector, fx, embedder} = this._engines;
-      det._detect_free(detector);
-      fx._facex_free(embedder);
-      this._engines = null;
-    }
+    if (!this._loading) return this._closing || this._release();
+    const loading = this._loading;
+    this._loading = null;
+    const closing = loading.catch(() => {}).then(() => this._release()).finally(() => {
+      if (this._closing === closing) this._closing = null;
+    });
+    this._closing = closing;
+    return closing;
   }
 
   detect(source) {
@@ -136,6 +190,7 @@ class FaceXSDK {
     if (!(w > 0 && h > 0)) throw new RangeError('Expected a nonempty frame');
     if (this._source.width !== w) this._source.width = w;
     if (this._source.height !== h) this._source.height = h;
+    this._sourceCtx.globalCompositeOperation = 'copy';
     this._sourceCtx.drawImage(source, 0, 0);
     const size = this.detSize, scale = Math.min(size / w, size / h);
     const nw = Math.max(1, Math.round(w * scale)), nh = Math.max(1, Math.round(h * scale));
@@ -144,7 +199,7 @@ class FaceXSDK {
     this._detCtx.fillRect(0, 0, size, size);
     this._detCtx.drawImage(this._source, dx, dy, nw, nh);
     const rgba = this._detCtx.getImageData(0, 0, size, size).data;
-    const rgb = new Uint8Array(size * size * 3);
+    const rgb = this._rgb ??= new Uint8Array(size * size * 3);
     for (let i = 0, j = 0; i < rgba.length; i += 4) {
       rgb[j++] = rgba[i]; rgb[j++] = rgba[i + 1]; rgb[j++] = rgba[i + 2];
     }
@@ -160,7 +215,7 @@ class FaceXSDK {
     if (!this.ready) throw new Error('Load the SDK before embedding');
     if (image.width !== 112 || image.height !== 112 || image.data.length !== 112 * 112 * 4)
       throw new RangeError('Expected aligned 112 by 112 RGBA ImageData');
-    const pixels = new Float32Array(112 * 112 * 3);
+    const pixels = this._pixels ??= new Float32Array(112 * 112 * 3);
     for (let i = 0, j = 0; i < image.data.length; i += 4) {
       pixels[j++] = image.data[i] / 127.5 - 1;
       pixels[j++] = image.data[i + 1] / 127.5 - 1;
@@ -173,9 +228,7 @@ class FaceXSDK {
 
   _align(frame, face, ctx) {
     const align = facexCommonJS ? require('./align.js').alignFacePixels : alignFacePixels;
-    const points = [];
-    for (let i = 0; i < face.kps.length; i += 2) points.push(face.kps.slice(i, i + 2));
-    return align(frame, points, ctx);
+    return align(frame, face.kps, ctx, ctx !== this._cropCtx);
   }
 
   process(source) {
@@ -190,14 +243,25 @@ class FaceXSDK {
     const start = performance.now();
     const faces = this.detect(source);
     if (!faces.length) return {faces, noFace: true, similarity: 0, match: false, ms: performance.now() - start};
-    const embedding = this.embed(this._align(this._frame(), faces[0], this._cropCtx));
+    if (this.singleFaceOnly && faces.length > 1) {
+      return {faces, multipleFaces: true, similarity: 0, match: false, ms: performance.now() - start};
+    }
+    const detected = performance.now();
+    const aligned = this._align(this._frame(), faces[0], this._cropCtx);
+    const alignedAt = performance.now();
+    const embedding = this.embed(aligned);
+    const embedded = performance.now();
     const similarity = this.cosSim(embedding, reference);
-    return {faces, embedding, similarity, match: similarity > this.threshold, ms: performance.now() - start};
+    return {
+      faces, embedding, similarity, match: similarity > this.threshold, ms: performance.now() - start,
+      detectMs: detected - start, embedMs: embedded - alignedAt
+    };
   }
 
   captureReference(source) {
-    const [face] = this.detect(source);
-    if (!face) return null;
+    const faces = this.detect(source);
+    if (!faces.length || (this.singleFaceOnly && faces.length > 1)) return null;
+    const face = faces[0];
     const alignedCanvas = document.createElement('canvas');
     alignedCanvas.width = alignedCanvas.height = 112;
     const image = this._align(this._frame(), face, alignedCanvas.getContext('2d'));
