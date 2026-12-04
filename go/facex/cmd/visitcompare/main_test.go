@@ -18,13 +18,23 @@ func TestCLI(t *testing.T) {
 		}
 		args = append(args, "-"+v[0], path)
 	}
+	var compact bytes.Buffer
+	piped := append([]string{}, args...)
+	piped[1] = "-"
+	if err := run(append(piped, "-compact"), bytes.NewBufferString("visit_id,expected_id\na,unknown\nb,8\n"), &compact, &compact); err != nil || !json.Valid(compact.Bytes()) || bytes.Count(compact.Bytes(), []byte("\n")) != 1 {
+		t.Fatal(err, compact.String())
+	}
+	piped[3] = "-"
+	if run(piped, nil, &compact, &compact) == nil {
+		t.Fatal("accepted two stdin inputs")
+	}
 	for _, stats := range []bool{false, true} {
 		var out, diag bytes.Buffer
 		current := append([]string{}, args...)
 		if stats {
 			current = append(current, "-independent")
 		}
-		if e := run(current, &out, &diag); e != nil {
+		if e := run(current, nil, &out, &diag); e != nil {
 			t.Fatal(e)
 		}
 		var report map[string]any

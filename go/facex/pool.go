@@ -61,6 +61,25 @@ func stopWorker(fx *FaceX) {
 // is discarded before its slot can serve another caller. Failed requests are
 // returned to the caller; a later request starts a fresh process in that slot.
 func (p *EmbedPool) Embed(ctx context.Context, input []float32) ([]float32, error) {
+	return p.embed(ctx, input, nil)
+}
+
+// EmbedInto reuses dst. Read it only on success and keep it exclusive until return.
+func (p *EmbedPool) EmbedInto(ctx context.Context, input, dst []float32) error {
+	if len(dst) != OutputSize {
+		return fmt.Errorf("facex: expected %d output floats", OutputSize)
+	}
+	_, err := p.embed(ctx, input, dst)
+	return err
+}
+
+// Load reports admitted calls and the admission limit, including waiting places.
+// The snapshot is intended for monitoring. Use ErrPoolBusy for admission decisions.
+func (p *EmbedPool) Load() (admitted, limit int) {
+	return len(p.permits), cap(p.permits)
+}
+
+func (p *EmbedPool) embed(ctx context.Context, input, dst []float32) ([]float32, error) {
 	if ctx == nil || len(input) != InputSize {
 		return nil, fmt.Errorf("facex: expected a context and %d input floats", InputSize)
 	}
@@ -109,15 +128,15 @@ func (p *EmbedPool) Embed(ctx context.Context, input []float32) ([]float32, erro
 	}
 	finished := make(chan reply, 1)
 	go func(worker *FaceX) {
-		v, err := worker.Embed(input)
+		v, err := worker.embed(input, dst)
 		finished <- reply{v, err}
 	}(fx)
 
 	var failure error
 	select {
 	case result := <-finished:
-		if result.err == nil {
-			return result.vector, nil
+		if result.err == nil || errors.Is(result.err, errInvalidInput) {
+			return result.vector, result.err
 		}
 		failure = result.err
 		stopWorker(fx)

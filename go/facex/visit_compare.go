@@ -1,6 +1,7 @@
 package facex
 
 import (
+	"bufio"
 	"encoding/csv"
 	"fmt"
 	"io"
@@ -78,74 +79,110 @@ func visitLogValue(value string, roster bool) (int64, error) {
 	return id, nil
 }
 
-func readVisitLog(r io.Reader, role string) (map[string]int64, error) {
+func readVisitLog(r io.Reader, role string, add func(string, int64) error) error {
 	if r == nil {
-		return nil, fmt.Errorf("facex: missing %s input", role)
+		return fmt.Errorf("facex: missing %s input", role)
 	}
 	roster := role == "roster"
 	header := []string{"visit_id", "decision"}
 	if roster {
 		header[1] = "expected_id"
 	}
-	reader := csv.NewReader(r)
-	fields, err := reader.Read()
-	if err != nil || !slices.Equal(fields, header) {
-		return nil, fmt.Errorf("facex: %s requires header %s", role, strings.Join(header, ","))
+	input := bufio.NewReader(r)
+	if prefix, _ := input.Peek(3); string(prefix) == "\ufeff" {
+		_, _ = input.Discard(3)
 	}
-	values := make(map[string]int64)
-	for line := 2; ; line++ {
+	reader := csv.NewReader(input)
+	reader.ReuseRecord = true
+	fields, err := reader.Read()
+	if err != nil {
+		return fmt.Errorf("facex: %s header: %w", role, err)
+	}
+	if !slices.Equal(fields, header) {
+		return fmt.Errorf("facex: %s requires header %s", role, strings.Join(header, ","))
+	}
+	for {
 		fields, err = reader.Read()
 		if err == io.EOF {
-			break
+			return nil
 		}
 		if err != nil {
-			return nil, fmt.Errorf("%s record %d: %w", role, line, err)
+			return fmt.Errorf("%s: %w", role, err)
 		}
+		line, _ := reader.FieldPos(0)
 		key := fields[0]
 		if key == "" || key != strings.TrimSpace(key) {
-			return nil, fmt.Errorf("%s record %d: invalid visit ID", role, line)
-		}
-		if _, exists := values[key]; exists {
-			return nil, fmt.Errorf("%s record %d: repeated visit %q", role, line, key)
+			return fmt.Errorf("%s line %d: invalid visit ID", role, line)
 		}
 		id, err := visitLogValue(fields[1], roster)
 		if err != nil {
-			return nil, fmt.Errorf("%s record %d: %w", role, line, err)
+			line, column := reader.FieldPos(1)
+			return fmt.Errorf("%s line %d column %d: %w", role, line, column, err)
 		}
-		values[key] = id
+		if err := add(key, id); err != nil {
+			return fmt.Errorf("%s line %d: %w", role, line, err)
+		}
 	}
-	return values, nil
 }
 
 // CompareVisitLogs joins independent truth and two policy exports by visit_id.
 // A wrong outcome is an automatic grant to the wrong or an unenrolled person.
 // A rejected or reviewed visit never earns credit as a correct identification.
 func CompareVisitLogs(roster, before, after io.Reader) (VisitComparison, error) {
-	truth, e := readVisitLog(roster, "roster")
-	if e != nil {
-		return VisitComparison{}, e
+	type visit struct {
+		expected  int64
+		decisions [2]int64
+		seen      [2]bool
 	}
-	if len(truth) == 0 {
+	visits := make(map[string]visit)
+	err := readVisitLog(roster, "roster", func(key string, id int64) error {
+		if _, ok := visits[key]; ok {
+			return fmt.Errorf("repeated visit %q", key)
+		}
+		visits[key] = visit{expected: id}
+		return nil
+	})
+	if err != nil {
+		return VisitComparison{}, err
+	}
+	if len(visits) == 0 {
 		return VisitComparison{}, fmt.Errorf("facex: empty roster")
 	}
-	old, e := readVisitLog(before, "before")
-	if e != nil {
-		return VisitComparison{}, e
-	}
-	next, e := readVisitLog(after, "after")
-	if e != nil {
-		return VisitComparison{}, e
-	}
-	out := VisitComparison{Visits: len(truth), Transitions: make(map[string]map[string]int)}
-	for key, expected := range truth {
-		a, ok := old[key]
-		if !ok {
-			return VisitComparison{}, fmt.Errorf("facex: before missing visit %q", key)
+	for i, log := range []struct {
+		role  string
+		input io.Reader
+	}{{"before", before}, {"after", after}} {
+		count := 0
+		err := readVisitLog(log.input, log.role, func(key string, id int64) error {
+			v, ok := visits[key]
+			if !ok {
+				return fmt.Errorf("visit %q outside the roster", key)
+			}
+			if v.seen[i] {
+				return fmt.Errorf("repeated visit %q", key)
+			}
+			v.decisions[i] = id
+			v.seen[i] = true
+			visits[key] = v
+			count++
+			return nil
+		})
+		if err != nil {
+			return VisitComparison{}, err
 		}
-		b, ok := next[key]
-		if !ok {
-			return VisitComparison{}, fmt.Errorf("facex: after missing visit %q", key)
+		if count != len(visits) {
+			missing := ""
+			for key, v := range visits {
+				if !v.seen[i] && (missing == "" || key < missing) {
+					missing = key
+				}
+			}
+			return VisitComparison{}, fmt.Errorf("facex: %s missing %d visits, first %q", log.role, len(visits)-count, missing)
 		}
+	}
+	out := VisitComparison{Visits: len(visits), Transitions: make(map[string]map[string]int)}
+	for _, v := range visits {
+		expected, a, b := v.expected, v.decisions[0], v.decisions[1]
 		if expected == visitUnknown {
 			out.Unknown++
 		} else {
@@ -168,9 +205,6 @@ func CompareVisitLogs(roster, before, after io.Reader) (VisitComparison, error) 
 		if from == "correct_id" && to == "known_reviewed" {
 			out.CorrectIDToReview++
 		}
-	}
-	if len(old) != len(truth) || len(next) != len(truth) {
-		return VisitComparison{}, fmt.Errorf("facex: policy log contains a visit outside the roster")
 	}
 	return out, nil
 }

@@ -21,6 +21,7 @@ package facex
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -55,6 +56,7 @@ type FaceX struct {
 	stdout    io.ReadCloser
 	mu        sync.Mutex
 	closed    bool
+	broken    error
 }
 
 // defaultExe returns the right binary name for the current OS.
@@ -115,6 +117,21 @@ func New(cfg Config) (*FaceX, error) {
 // Embed runs a single forward pass. input must be exactly 3*112*112 floats
 // in HWC order, range [-1, 1]. Returns 512 raw EdgeFace XS components. Use CosSim for cosine scoring.
 func (fx *FaceX) Embed(input []float32) ([]float32, error) {
+	return fx.embed(input, nil)
+}
+
+// EmbedInto writes into caller owned storage. Reuse dst across sequential calls.
+func (fx *FaceX) EmbedInto(input, dst []float32) error {
+	if len(dst) != OutputSize {
+		return fmt.Errorf("facex: expected %d output floats", OutputSize)
+	}
+	_, err := fx.embed(input, dst)
+	return err
+}
+
+var errInvalidInput = errors.New("facex: nonfinite input")
+
+func (fx *FaceX) embed(input, dst []float32) ([]float32, error) {
 	if len(input) != InputSize {
 		return nil, fmt.Errorf("input length %d != expected %d", len(input), InputSize)
 	}
@@ -123,22 +140,45 @@ func (fx *FaceX) Embed(input []float32) ([]float32, error) {
 	if fx.closed {
 		return nil, fmt.Errorf("facex: subprocess already closed")
 	}
+	if fx.broken != nil {
+		return nil, fx.broken
+	}
 	buf := fx.inputBuf
 	for i, v := range input {
-		binary.LittleEndian.PutUint32(buf[i*4:], math.Float32bits(v))
+		bits := math.Float32bits(v)
+		// An all-ones float32 exponent denotes infinity or NaN.
+		if bits&0x7f800000 == 0x7f800000 {
+			return nil, fmt.Errorf("%w at component %d", errInvalidInput, i)
+		}
+		binary.LittleEndian.PutUint32(buf[i*4:], bits)
 	}
-	if _, err := fx.stdin.Write(buf); err != nil {
-		return nil, fmt.Errorf("stdin write: %w", err)
+	n, err := fx.stdin.Write(buf)
+	if err == nil && n != len(buf) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		fx.broken = fmt.Errorf("stdin write: %w", err)
+		return nil, fx.broken
 	}
 	outBuf := fx.outputBuf[:]
 	if _, err := io.ReadFull(fx.stdout, outBuf); err != nil {
-		return nil, fmt.Errorf("stdout read: %w", err)
+		fx.broken = fmt.Errorf("stdout read: %w", err)
+		return nil, fx.broken
 	}
-	out := make([]float32, OutputSize)
-	for i := range out {
-		out[i] = math.Float32frombits(binary.LittleEndian.Uint32(outBuf[i*4:]))
+	var result [OutputSize]float32
+	for i := range result {
+		bits := binary.LittleEndian.Uint32(outBuf[i*4:])
+		if bits&0x7f800000 == 0x7f800000 {
+			fx.broken = fmt.Errorf("facex: nonfinite output at component %d", i)
+			return nil, fx.broken
+		}
+		result[i] = math.Float32frombits(bits)
 	}
-	return out, nil
+	if dst == nil {
+		dst = make([]float32, OutputSize)
+	}
+	copy(dst, result[:])
+	return dst, nil
 }
 
 // CosSim returns cosine similarity, zero for a zero vector, and NaN for mismatched lengths.

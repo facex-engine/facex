@@ -43,6 +43,10 @@ func runPoolChild() {
 		case -2:
 			_, _ = os.Stdout.Write(output[:13])
 			return
+		case -4:
+			binary.LittleEndian.PutUint32(output[OutputBytes-4:], math.Float32bits(float32(math.Inf(1))))
+			_, _ = os.Stdout.Write(output)
+			continue
 		case -3:
 			_, _ = os.Stderr.Write(bytes.Repeat([]byte{'x'}, 256<<10))
 		}
@@ -112,7 +116,7 @@ func TestPoolInterrupt(t *testing.T) {
 				_, err := p.Embed(waiting, poolInput(7))
 				queued <- err
 			}()
-			waitPool(t, func() bool { return len(p.permits) == 2 })
+			waitPool(t, func() bool { n, limit := p.Load(); return n == 2 && limit == 2 })
 			if _, err := p.Embed(context.Background(), poolInput(8)); !errors.Is(err, ErrPoolBusy) {
 				t.Fatalf("overflow: %v", err)
 			}
@@ -156,7 +160,7 @@ func TestPoolRecoveryAndConcurrentOwnership(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			input := poolInput(float32(i+1))
+			input := poolInput(float32(i + 1))
 			out, err := p.Embed(ctx, input)
 			if err != nil || !slices.Equal(out, input[:OutputSize]) {
 				t.Errorf("request %d received a wrong reply: %v", i, err)
@@ -182,7 +186,7 @@ func TestPoolRealEngine(t *testing.T) {
 	for i := range inputs {
 		input := make([]float32, InputSize)
 		for j := range input {
-			input[j] = float32(math.Sin(float64((j+1)*(i+1))*.001))
+			input[j] = float32(math.Sin(float64((j+1)*(i+1)) * .001))
 		}
 		inputs[i] = input
 		want[i], err = serial.Embed(input)
@@ -203,7 +207,14 @@ func TestPoolRealEngine(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			out, err := p.Embed(context.Background(), inputs[i])
+			var out []float32
+			var err error
+			if i%2 == 0 {
+				out = make([]float32, OutputSize)
+				err = p.EmbedInto(context.Background(), inputs[i], out)
+			} else {
+				out, err = p.Embed(context.Background(), inputs[i])
+			}
 			if err != nil || !slices.Equal(want[i], out) {
 				t.Errorf("engine request %d differs from the serial reference: %v", i, err)
 			}
@@ -245,4 +256,71 @@ func TestRelativeExecutableKeepsIndependentResults(t *testing.T) {
 	if !math.IsNaN(float64(CosSim(first, second[:1]))) {
 		t.Fatal("mismatched dimensions should return NaN")
 	}
+}
+
+func TestReusableEmbedding(t *testing.T) {
+	p, _ := newHelperPool(t, 1, 0)
+	ctx := context.Background()
+	dst := make([]float32, OutputSize)
+	if p.EmbedInto(ctx, poolInput(1), dst[:1]) == nil {
+		t.Fatal("short destination")
+	}
+	if err := p.EmbedInto(ctx, poolInput(7), dst); err != nil || dst[0] != 7 {
+		t.Fatal(err)
+	}
+	bad := poolInput(0)
+	bad[InputSize-1] = float32(math.NaN())
+	if err := p.EmbedInto(ctx, bad, dst); !errors.Is(err, errInvalidInput) {
+		t.Fatal(err)
+	}
+	if err := p.EmbedInto(ctx, poolInput(-4), dst); err == nil || dst[0] != 7 {
+		t.Fatal("invalid response published")
+	}
+	if err := p.EmbedInto(ctx, poolInput(8), dst); err != nil || dst[0] != 8 {
+		t.Fatal(err)
+	}
+	if n, limit := p.Load(); n != 0 || limit != 1 {
+		t.Fatal(n, limit)
+	}
+}
+
+type shortInput struct{ io.WriteCloser }
+
+func (shortInput) Write(data []byte) (int, error) { return len(data) - 1, nil }
+
+func TestBrokenStreamStaysBroken(t *testing.T) {
+	fx := &FaceX{stdin: shortInput{}, inputBuf: make([]byte, InputBytes)}
+	for i := 0; i < 2; i++ {
+		if _, err := fx.Embed(poolInput(0)); !errors.Is(err, io.ErrShortWrite) {
+			t.Fatal(err)
+		}
+		fx.stdin = nil
+	}
+}
+
+type discardInput struct{ io.WriteCloser }
+
+func (discardInput) Write(data []byte) (int, error) { return len(data), nil }
+
+type zeroOutput struct{ io.ReadCloser }
+
+func (zeroOutput) Read(data []byte) (int, error) { clear(data); return len(data), nil }
+
+func BenchmarkEmbeddingBuffers(b *testing.B) {
+	fx := &FaceX{stdin: discardInput{}, stdout: zeroOutput{}, inputBuf: make([]byte, InputBytes)}
+	input, dst := poolInput(1), make([]float32, OutputSize)
+	b.Run("owned", func(b *testing.B) {
+		for i := 0; i < b.N; i++ {
+			if _, err := fx.Embed(input); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("reuse", func(b *testing.B) {
+		for i := 0; i < b.N; i++ {
+			if err := fx.EmbedInto(input, dst); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
 }
