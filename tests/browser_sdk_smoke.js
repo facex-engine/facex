@@ -4,6 +4,44 @@ async () => {
   }
   check(checkWasmSimd(), 'SIMD support');
   const urls = {detWeightsUrl: '/det.bin', embWeightsUrl: '/emb.bin', wasmBaseUrl: '/wasm'};
+  const pending = [];
+  let closed = 0;
+  indexedDB.open = () => {
+    const request = {result: {close() { closed++; }}};
+    pending.push(request);
+    if (pending.length === 1) queueMicrotask(() => request.onblocked?.());
+    return request;
+  };
+  let timer;
+  try {
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Blocked cache stalled the download')), 5000);
+    });
+    const downloads = Promise.all([
+      loadWeightsCached('/frame', 'detector'),
+      loadWeightsCached('/frame', 'embedder', () => {})
+    ]);
+    const frames = await Promise.race([downloads, timeout]);
+    check(frames.every(bytes => bytes.length === 160 * 160 * 3), 'Network fallback');
+    check(pending.length === 2, 'Skip writes behind a blocked open');
+    pending[0].onsuccess();
+    pending[1].onerror();
+    check(closed === 1, 'Close the late cache connection');
+  } finally {
+    clearTimeout(timer);
+    delete indexedDB.open;
+  }
+
+  const original = await loadWeightsCached('/frame', 'cache');
+  const fetchFrame = globalThis.fetch;
+  try {
+    globalThis.fetch = () => { throw new Error('Unexpected download on cache hit'); };
+    const cached = await loadWeightsCached('/frame', 'cache');
+    check(cached.length === original.length && cached.every((v, i) => v === original[i]), 'Cached bytes');
+  } finally {
+    globalThis.fetch = fetchFrame;
+  }
+
   const sdk = new FaceXSDK(urls);
   const loading = sdk.load();
   check(loading === sdk.load(), 'Concurrent load');

@@ -8,14 +8,38 @@ const CACHE_DB = 'facex-cache';
 const CACHE_STORE = 'weights';
 const CACHE_VERSION = 1;
 
+const pendingOpens = new Set();
+let cacheBlocked = false;
+
 function openCacheDB() {
   return new Promise((resolve, reject) => {
+    if (cacheBlocked) {
+      reject(new Error('Weight cache open blocked'));
+      return;
+    }
     const req = indexedDB.open(CACHE_DB, CACHE_VERSION);
+    pendingOpens.add(reject);
+    function finish() {
+      pendingOpens.delete(reject);
+      if (!pendingOpens.size) cacheBlocked = false;
+    }
     req.onupgradeneeded = () => {
       req.result.createObjectStore(CACHE_STORE);
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    req.onblocked = () => {
+      // Detector and embedder opens can queue together. Only the first may report blocking.
+      cacheBlocked = true;
+      for (const fail of pendingOpens) fail(new Error('Weight cache open blocked'));
+    };
+    req.onsuccess = () => {
+      if (cacheBlocked) req.result.close();
+      else resolve(req.result);
+      finish();
+    };
+    req.onerror = () => {
+      finish();
+      reject(req.error);
+    };
   });
 }
 
