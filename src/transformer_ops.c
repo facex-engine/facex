@@ -315,17 +315,7 @@ void matmul_dynamic_int8(const float* A_fp32, int M, int K, int N,
             for (; k + 16 <= K; k += 16) {
                 __m512 vf = _mm512_loadu_ps(arow + k);
                 __m512i vi = _mm512_cvtps_epi32(_mm512_mul_ps(vf, vinv));
-                vi = _mm512_max_epi32(vi, _mm512_set1_epi32(-128));
-                vi = _mm512_min_epi32(vi, _mm512_set1_epi32(127));
-                /* Pack 16 × int32 → 16 × int8 via two-stage packs */
-                __m256i lo = _mm512_castsi512_si256(vi);
-                __m256i hi = _mm512_extracti64x4_epi64(vi, 1);
-                __m256i i16 = _mm256_packs_epi32(lo, hi);
-                i16 = _mm256_permute4x64_epi64(i16, 0xD8);
-                __m128i i16_lo = _mm256_castsi256_si128(i16);
-                __m128i i16_hi = _mm256_extracti128_si256(i16, 1);
-                __m128i i8 = _mm_packs_epi16(i16_lo, i16_hi);
-                _mm_storeu_si128((__m128i*)(orow + k), i8);
+                _mm_storeu_si128((__m128i*)(orow + k), _mm512_cvtsepi32_epi8(vi));
             }
             for (; k + 8 <= K; k += 8) {
                 __m256 vf = _mm256_loadu_ps(arow + k);
@@ -631,49 +621,59 @@ static void _pgemm_worker(void* ctx_, int start, int end) {
 /* ============ MatMul with pre-packed B ============ */
 /* AVX-512 path: NR=16 (one ZMM = 16 floats), masked stores for remainder.
  * AVX2 fallback: NR=8 (one YMM = 8 floats). */
+#ifdef __AVX512F__
+/* Reuse each broadcast across two adjacent panels. Each output still
+ * accumulates in increasing K order, including the final partial panel. */
+static inline void packed_rows_avx512(const float* a, const float* packed,
+                                      float* out, int rows, int kdim, int cols) {
+    int n = 0;
+    for (; n + 32 <= cols; n += 32) {
+        const float* left = packed + (size_t)n * kdim;
+        const float* right = left + (size_t)16 * kdim;
+        __m512 lo[8] = {0}, hi[8] = {0};
+        for (int k = 0; k < kdim; k++) {
+            __m512 b0 = _mm512_loadu_ps(left + k * 16);
+            __m512 b1 = _mm512_loadu_ps(right + k * 16);
+            for (int r = 0; r < rows; r++) {
+                __m512 x = _mm512_set1_ps(a[r * kdim + k]);
+                lo[r] = _mm512_fmadd_ps(x, b0, lo[r]);
+                hi[r] = _mm512_fmadd_ps(x, b1, hi[r]);
+            }
+        }
+        for (int r = 0; r < rows; r++) {
+            _mm512_storeu_ps(out + r * cols + n, lo[r]);
+            _mm512_storeu_ps(out + r * cols + n + 16, hi[r]);
+        }
+    }
+    for (; n < cols; n += 16) {
+        const float* panel = packed + (size_t)n * kdim;
+        __m512 acc[8] = {0};
+        for (int k = 0; k < kdim; k++) {
+            __m512 b = _mm512_loadu_ps(panel + k * 16);
+            for (int r = 0; r < rows; r++) {
+                __m512 x = _mm512_set1_ps(a[r * kdim + k]);
+                acc[r] = _mm512_fmadd_ps(x, b, acc[r]);
+            }
+        }
+        __mmask16 mask = cols - n >= 16 ? 0xffff : (1u << (cols - n)) - 1;
+        for (int r = 0; r < rows; r++)
+            _mm512_mask_storeu_ps(out + r * cols + n, mask, acc[r]);
+    }
+}
+#endif
+
 void matmul_fp32_packed(const float* A, const float* B_packed, float* C,
                         int M, int K, int N) {
 #ifdef __AVX512F__
-    /* AVX-512: NR=16, MR=4. 4 ZMM accumulators + 1 B + 4 A broadcasts = 9 regs (32 available). */
-    int NR = 16;
-    int n_panels = (N + NR - 1) / NR;
     int m = 0;
-    for (; m + 4 <= M; m += 4) {
-        for (int p = 0; p < n_panels; p++) {
-            int n = p * NR;
-            const float* bp = B_packed + (size_t)p * K * NR;
-            __m512 c0=_mm512_setzero_ps(), c1=_mm512_setzero_ps();
-            __m512 c2=_mm512_setzero_ps(), c3=_mm512_setzero_ps();
-            for (int k = 0; k < K; k++) {
-                __m512 b = _mm512_loadu_ps(bp + k * NR);
-                c0 = _mm512_fmadd_ps(_mm512_set1_ps(A[(m+0)*K+k]), b, c0);
-                c1 = _mm512_fmadd_ps(_mm512_set1_ps(A[(m+1)*K+k]), b, c1);
-                c2 = _mm512_fmadd_ps(_mm512_set1_ps(A[(m+2)*K+k]), b, c2);
-                c3 = _mm512_fmadd_ps(_mm512_set1_ps(A[(m+3)*K+k]), b, c3);
-            }
-            if (n + NR <= N) {
-                _mm512_storeu_ps(C+(m+0)*N+n, c0); _mm512_storeu_ps(C+(m+1)*N+n, c1);
-                _mm512_storeu_ps(C+(m+2)*N+n, c2); _mm512_storeu_ps(C+(m+3)*N+n, c3);
-            } else {
-                __mmask16 mask = ((uint32_t)1 << (N - n)) - 1;
-                _mm512_mask_storeu_ps(C+(m+0)*N+n, mask, c0);
-                _mm512_mask_storeu_ps(C+(m+1)*N+n, mask, c1);
-                _mm512_mask_storeu_ps(C+(m+2)*N+n, mask, c2);
-                _mm512_mask_storeu_ps(C+(m+3)*N+n, mask, c3);
-            }
-        }
+    for (; m + 8 <= M; m += 8)
+        packed_rows_avx512(A + (size_t)m * K, B_packed, C + (size_t)m * N, 8, K, N);
+    if (m + 4 <= M) {
+        packed_rows_avx512(A + (size_t)m * K, B_packed, C + (size_t)m * N, 4, K, N);
+        m += 4;
     }
-    for (; m < M; m++) {
-        for (int p = 0; p < n_panels; p++) {
-            int n = p * NR;
-            const float* bp = B_packed + (size_t)p * K * NR;
-            __m512 c = _mm512_setzero_ps();
-            for (int k = 0; k < K; k++)
-                c = _mm512_fmadd_ps(_mm512_set1_ps(A[m*K+k]), _mm512_loadu_ps(bp+k*NR), c);
-            if (n + NR <= N) _mm512_storeu_ps(C+m*N+n, c);
-            else _mm512_mask_storeu_ps(C+m*N+n, ((uint32_t)1<<(N-n))-1, c);
-        }
-    }
+    for (; m < M; m++)
+        packed_rows_avx512(A + (size_t)m * K, B_packed, C + (size_t)m * N, 1, K, N);
     return;
 #elif defined(__AVX2__)
     int NR = 8;
@@ -1086,23 +1086,68 @@ void adaptive_avg_pool_fp32(const float* x, int C, int H, int W, float* out) {
 /* ============ Depthwise Conv NxN (generalized) ============ */
 /* Supports arbitrary kernel size (3,5,7,9), stride 1, pad=K/2 */
 /* DW Conv NxN on HWC layout — AVX2 optimized for C multiple of 8 */
+#ifdef __AVX512F__
+/* The four XS stages have fixed channel counts. Keeping a pixel in registers
+ * avoids reading and writing every output channel for every kernel tap. */
+static inline void depthwise_pixel(const float* input, const float* weights,
+                                   const float* bias, float* output, int channels,
+                                   int width, int kernel, int rows, int cols) {
+    const int blocks = (channels + 15) / 16;
+    const __mmask16 last = 0xffffu >> (blocks * 16 - channels);
+    __m512 sums[12];
+    for (int b = 0; b < blocks; b++) {
+        __mmask16 mask = b + 1 == blocks ? last : 0xffff;
+        sums[b] = bias ? _mm512_maskz_loadu_ps(mask, bias + b * 16) : _mm512_setzero_ps();
+    }
+    for (int y = 0; y < rows; y++) {
+        for (int x = 0; x < cols; x++) {
+            const float* v = input + (y * width + x) * channels;
+            const float* w = weights + (y * kernel + x) * channels;
+            for (int b = 0; b < blocks; b++) {
+                __mmask16 mask = b + 1 == blocks ? last : 0xffff;
+                sums[b] = _mm512_fmadd_ps(_mm512_maskz_loadu_ps(mask, v + b * 16),
+                                          _mm512_maskz_loadu_ps(mask, w + b * 16), sums[b]);
+            }
+        }
+    }
+    for (int b = 0; b < blocks; b++) {
+        __mmask16 mask = b + 1 == blocks ? last : 0xffff;
+        _mm512_mask_storeu_ps(output + b * 16, mask, sums[b]);
+    }
+}
+#endif
+
 void depthwise_conv_nxn_hwc_fp32(
     const float* in, int H, int W, int C,
-    const float* weights, /* [C, K, K] */
+    const float* weights, /* [K*K, C] */
     const float* bias,
     int K,
     float* out)
 {
     int pad = K / 2;
-
-    /* Weights assumed pre-transposed to [K*K, C] layout */
-    int KK = K * K;
     const float* w_t = weights;
 
     for (int oy = 0; oy < H; oy++) {
         for (int ox = 0; ox < W; ox++) {
             float* o = out + ((size_t)oy * W + ox) * C;
 
+#ifdef __AVX512F__
+            if (C == 32 || C == 64 || C == 100 || C == 192) {
+                int y0 = oy < pad ? pad - oy : 0;
+                int x0 = ox < pad ? pad - ox : 0;
+                int rows = (H - oy + pad < K ? H - oy + pad : K) - y0;
+                int cols = (W - ox + pad < K ? W - ox + pad : K) - x0;
+                const float* v = in + ((size_t)(oy + y0 - pad) * W + ox + x0 - pad) * C;
+                const float* w = weights + (y0 * K + x0) * C;
+                switch (C) {
+                    case 32: depthwise_pixel(v, w, bias, o, 32, W, K, rows, cols); break;
+                    case 64: depthwise_pixel(v, w, bias, o, 64, W, K, rows, cols); break;
+                    case 100: depthwise_pixel(v, w, bias, o, 100, W, K, rows, cols); break;
+                    case 192: depthwise_pixel(v, w, bias, o, 192, W, K, rows, cols); break;
+                }
+                continue;
+            }
+#endif
             /* Init with bias */
             int c = 0;
 #ifdef __AVX512F__

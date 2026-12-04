@@ -328,21 +328,18 @@ void int8_gemm_4x8c8(
         for (int n = 0; n < N; n += 8) {
             const int8_t* w_data = (const int8_t*)(w_ptr + 32);
 
-            int32_t acc[4 * 8] __attribute__((aligned(32)));
-            memset(acc, 0, sizeof(acc));
-
+            /* A full panel fits directly in the output. Only the last
+             * partial panel needs a temporary with room for eight columns. */
+            int32_t tail[4 * 8];
+            int full = n + 8 <= N;
+            int32_t* dst = C + (size_t)m * N + n;
             gemm_4x8c8_ukernel(
-                A_eff + (size_t)m * A_stride, A_stride,
-                w_data,
-                acc, 8,
-                K_padded, mr,
-                col_sums + n);  /* pass per-group col_sums for VNNI compensation */
-
-            /* Store to C (col_sums already subtracted inside ukernel for VNNI) */
-            for (int i = 0; i < mr; i++) {
-                for (int j = 0; j < 8 && (n + j) < N; j++) {
-                    C[(size_t)(m + i) * N + (n + j)] = acc[i * 8 + j];
-                }
+                A_eff + (size_t)m * A_stride, A_stride, w_data,
+                full ? dst : tail, full ? N : 8, K_padded, mr,
+                col_sums ? col_sums + n : NULL);
+            if (!full) {
+                for (int i = 0; i < mr; i++)
+                    memcpy(dst + (size_t)i * N, tail + i * 8, (N - n) * sizeof(*dst));
             }
 
             /* Advance weight pointer to next NR group */
