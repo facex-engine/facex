@@ -47,7 +47,7 @@ extern void depthwise_conv_nxn_hwc_fp32(const float*, int, int, int, const float
 typedef struct {
     float** tensors;   /* array of float pointers */
     int n_tensors;
-    uint8_t* raw;      /* raw file data */
+    uint8_t* raw;      /* File image during loading, retained tensors after packing. */
     size_t raw_size;
     /* INT8 pre-packed MatMul weights */
     QuantScratch scratch;
@@ -56,6 +56,34 @@ typedef struct {
     float* cached_position;
     PackedFP32* fp;    /* array, indexed same as tensors */
 } Weights;
+
+/* Float counts for the tensors read by the fixed EdgeFace XS graph. */
+static const uint32_t xs_floats[] = {
+    1536, 32, 32, 32, 288, 32, 32, 32, 608, 2432, 128, 1,
+    1, 1, 2432, 608, 32, 32, 288, 32, 32, 32, 608, 2432,
+    128, 2432, 608, 32, 32, 288, 32, 32, 32, 608, 2432, 128,
+    2432, 608, 32, 32, 32, 32, 8192, 64, 1600, 64, 64, 64,
+    2432, 9728, 256, 9728, 2432, 64, 64, 1600, 64, 64, 64, 2432,
+    9728, 256, 9728, 2432, 64, 64, 288, 32, 3, 12544, 4096, 64,
+    64, 64, 2432, 7296, 192, 5, 1, 1, 1, 1, 1, 1,
+    4, 4, 3, 2432, 2432, 64, 64, 4, 64, 64, 2432, 9728,
+    256, 9728, 2432, 64, 64, 64, 64, 25600, 100, 4900, 100, 100,
+    100, 6000, 24000, 400, 24000, 6000, 100, 100, 4900, 100, 100, 100,
+    6000, 24000, 400, 24000, 6000, 100, 100, 4900, 100, 100, 100, 6000,
+    24000, 400, 24000, 6000, 100, 100, 4900, 100, 100, 100, 6000, 24000,
+    400, 24000, 6000, 100, 100, 4900, 100, 100, 100, 6000, 24000, 400,
+    24000, 6000, 100, 100, 4900, 100, 100, 100, 6000, 24000, 400, 24000,
+    6000, 100, 100, 4900, 100, 100, 100, 6000, 24000, 400, 24000, 6000,
+    100, 100, 4900, 100, 100, 100, 6000, 24000, 400, 24000, 6000, 100,
+    100, 306, 34, 306, 34, 3, 100, 100, 6000, 18000, 300, 5,
+    4, 4, 3, 6000, 6000, 100, 100, 4, 100, 100, 6000, 24000,
+    400, 24000, 6000, 100, 100, 100, 100, 76800, 192, 15552, 192, 192,
+    192, 22080, 88320, 768, 88320, 22080, 192, 192, 15552, 192, 192, 192,
+    22080, 88320, 768, 88320, 22080, 192, 192, 432, 48, 432, 48, 432,
+    48, 3, 192, 192, 22080, 66240, 576, 5, 4, 4, 3, 22080,
+    22080, 192, 192, 4, 192, 192, 22080, 88320, 768, 88320, 22080, 192,
+    192, 2, 1, 1, 192, 192, 2, 22080, 58880, 512,
+};
 
 static int load_weights(const char* path, Weights* w, const char* license_key) {
     FILE* f = fopen(path, "rb");
@@ -85,34 +113,7 @@ static int load_weights(const char* path, Weights* w, const char* license_key) {
     if (size < 8 || memcmp(payload, "EFXS", 4) != 0) return -1;
     uint32_t n;
     memcpy(&n, payload + 4, sizeof(n));
-    /* Float counts for the tensors read by the fixed EdgeFace XS graph. */
-    static const uint32_t required[] = {
-        1536, 32, 32, 32, 288, 32, 32, 32, 608, 2432, 128, 1,
-        1, 1, 2432, 608, 32, 32, 288, 32, 32, 32, 608, 2432,
-        128, 2432, 608, 32, 32, 288, 32, 32, 32, 608, 2432, 128,
-        2432, 608, 32, 32, 32, 32, 8192, 64, 1600, 64, 64, 64,
-        2432, 9728, 256, 9728, 2432, 64, 64, 1600, 64, 64, 64, 2432,
-        9728, 256, 9728, 2432, 64, 64, 288, 32, 3, 12544, 4096, 64,
-        64, 64, 2432, 7296, 192, 5, 1, 1, 1, 1, 1, 1,
-        4, 4, 3, 2432, 2432, 64, 64, 4, 64, 64, 2432, 9728,
-        256, 9728, 2432, 64, 64, 64, 64, 25600, 100, 4900, 100, 100,
-        100, 6000, 24000, 400, 24000, 6000, 100, 100, 4900, 100, 100, 100,
-        6000, 24000, 400, 24000, 6000, 100, 100, 4900, 100, 100, 100, 6000,
-        24000, 400, 24000, 6000, 100, 100, 4900, 100, 100, 100, 6000, 24000,
-        400, 24000, 6000, 100, 100, 4900, 100, 100, 100, 6000, 24000, 400,
-        24000, 6000, 100, 100, 4900, 100, 100, 100, 6000, 24000, 400, 24000,
-        6000, 100, 100, 4900, 100, 100, 100, 6000, 24000, 400, 24000, 6000,
-        100, 100, 4900, 100, 100, 100, 6000, 24000, 400, 24000, 6000, 100,
-        100, 306, 34, 306, 34, 3, 100, 100, 6000, 18000, 300, 5,
-        4, 4, 3, 6000, 6000, 100, 100, 4, 100, 100, 6000, 24000,
-        400, 24000, 6000, 100, 100, 100, 100, 76800, 192, 15552, 192, 192,
-        192, 22080, 88320, 768, 88320, 22080, 192, 192, 15552, 192, 192, 192,
-        22080, 88320, 768, 88320, 22080, 192, 192, 432, 48, 432, 48, 432,
-        48, 3, 192, 192, 22080, 66240, 576, 5, 4, 4, 3, 22080,
-        22080, 192, 192, 4, 192, 192, 22080, 88320, 768, 88320, 22080, 192,
-        192, 2, 1, 1, 192, 192, 2, 22080, 58880, 512,
-    };
-    const size_t required_count = sizeof(required) / sizeof(required[0]);
+    const size_t required_count = sizeof(xs_floats) / sizeof(xs_floats[0]);
     if (n < required_count || n > (size - 8) / 4 || n > INT_MAX) return -1;
     w->n_tensors = (int)n;
     w->tensors = calloc(n, sizeof(*w->tensors));
@@ -124,7 +125,7 @@ static int load_weights(const char* path, Weights* w, const char* license_key) {
         memcpy(&bytes, payload+off, sizeof(bytes));
         off += sizeof(bytes);
         if (bytes > size - off || bytes % sizeof(float) ||
-            (i < required_count && bytes / sizeof(float) < required[i])) return -1;
+            (i < required_count && bytes / sizeof(float) < xs_floats[i])) return -1;
         w->tensors[i] = (float*)(payload+off);
         off += bytes;
     }
@@ -931,6 +932,35 @@ static void release_weights(Weights* w) {
     memset(w, 0, sizeof(*w));
 }
 
+/* Packed projections own their data. The remaining tensors occur in file
+ * order, so moving them toward the start never overwrites an unread tensor.
+ * Both plain and decrypted inputs have passed the same size checks here. */
+static void compact_weights(Weights* w) {
+    const size_t count = sizeof(xs_floats) / sizeof(xs_floats[0]);
+    size_t used = 0;
+    for (size_t i = 0; i < count; i++) {
+        if (w->fp[i].data || w->fp[i].quant.packed) continue;
+        size_t bytes = xs_floats[i] * sizeof(float);
+        memmove(w->raw + used, w->tensors[i], bytes);
+        used += bytes;
+    }
+
+    /* A failed shrink leaves the original allocation usable. Rebuild every
+     * pointer even when the allocator returns the same address. */
+    uint8_t* smaller = realloc(w->raw, used);
+    if (smaller) {
+        w->raw = smaller;
+        w->raw_size = used;
+    }
+    size_t offset = 0;
+    for (int i = 0; i < w->n_tensors; i++) {
+        w->tensors[i] = NULL;
+        if ((size_t)i >= count || w->fp[i].data || w->fp[i].quant.packed) continue;
+        w->tensors[i] = (float*)(w->raw + offset);
+        offset += xs_floats[i] * sizeof(float);
+    }
+}
+
 static int engine_init(const char* weights_path, Weights* weights, const char* license_key) {
     memset(weights, 0, sizeof(*weights));
     if (load_weights(weights_path, weights, license_key) != 0) {
@@ -1036,7 +1066,8 @@ static int engine_init(const char* weights_path, Weights* weights, const char* l
     if (!weights->scratch.input || !weights->scratch.output) goto fail;
 #endif
 
-    /* Simpler: transpose in-place in the weight buffer */
+    compact_weights(weights);
+
     /* DW weights are [C, K*K] stored contiguously. Transpose to [K*K, C] */
     {
         /* Stage 0: C=32, K=3, indices 4,18,29 */

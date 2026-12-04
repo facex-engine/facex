@@ -70,9 +70,10 @@ facex-encrypt$(EXT): src/weight_crypto.c
 	$(CC) $(CFLAGS) -DWEIGHT_CRYPTO_MAIN -o $@ $< $(LDFLAGS)
 
 .PHONY: check
-check: nn2-gemm-test$(EXT) kernel-test$(EXT) mfn-depthwise-test$(EXT) geometry-test$(EXT) motion-phase-test$(EXT)
+check: nn2-gemm-test$(EXT) kernel-test$(EXT) compact-weights-test$(EXT) mfn-depthwise-test$(EXT) geometry-test$(EXT) motion-phase-test$(EXT)
 	./nn2-gemm-test$(EXT)
 	./kernel-test$(EXT)
+	./compact-weights-test$(EXT)
 	./mfn-depthwise-test$(EXT)
 	./geometry-test$(EXT)
 	./motion-phase-test$(EXT)
@@ -91,6 +92,9 @@ mfn-depthwise-test$(EXT): tests/mfn_depthwise.c src/facex_mfn.c include/facex_mf
 
 kernel-test$(EXT): tests/packed_math.c libfacex.a
 	$(CC) $(CFLAGS) -Iinclude -o $@ $^ $(LDFLAGS)
+
+compact-weights-test$(EXT): tests/compact_weights.c src/edgeface_engine.c src/edgeface_packed.h libfacex.a
+	$(CC) $(CFLAGS) -Iinclude -o $@ $< libfacex.a $(LDFLAGS)
 
 # Golden test
 test: check golden-test$(EXT)
@@ -128,4 +132,4 @@ libdetect.a: detect.o
 	$(AR) rcs $@ $^
 
 clean:
-	rm -f libfacex.so libfacex.a libdetect.a facex-cli$(EXT) facex-cli-fp32$(EXT) facex-example$(EXT) facex-encrypt$(EXT) golden-test$(EXT) facex-v2$(EXT) facex-mfn$(EXT) kernel-test$(EXT) mfn-depthwise-test$(EXT) geometry-test$(EXT) motion-phase-test$(EXT) nn2-gemm-test$(EXT) example_mfn$(EXT) *.o $(LIBOBJ:.o=.d)
+	rm -f libfacex.so libfacex.a libdetect.a facex-cli$(EXT) facex-cli-fp32$(EXT) facex-example$(EXT) facex-encrypt$(EXT) golden-test$(EXT) facex-v2$(EXT) facex-mfn$(EXT) kernel-test$(EXT) compact-weights-test$(EXT) mfn-depthwise-test$(EXT) geometry-test$(EXT) motion-phase-test$(EXT) nn2-gemm-test$(EXT) example_mfn$(EXT) *.o $(LIBOBJ:.o=.d)
