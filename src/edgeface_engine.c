@@ -127,6 +127,57 @@ static size_t compact_bytes(size_t index) {
     return p ? p->n * (sizeof(float) + (size_t)p->k) : xs_floats[index] * sizeof(float);
 }
 
+#if defined(__PCLMUL__) && defined(__SSE2__)
+#include <wmmintrin.h>
+
+/* Fold a reflected 128 bit block into a later block in GF(2). For a gap
+ * of n bits, the low and high multipliers are the 64 bit reversals of
+ * x^(n+63) and x^(n-1) modulo 0x104c11db7. The one bit offset accounts
+ * for the 127 significant bits of a carryless product. */
+static inline __m128i xs_crc_fold(__m128i a, __m128i b, __m128i factors) {
+    __m128i lo = _mm_clmulepi64_si128(a, factors, 0x00);
+    __m128i hi = _mm_clmulepi64_si128(a, factors, 0x11);
+    return _mm_xor_si128(b, _mm_xor_si128(lo, hi));
+}
+
+static uint32_t xs_crc32(const uint8_t* bytes, size_t size) {
+    uint32_t crc = UINT32_MAX;
+    uint8_t tail[16 + 63];
+    if (size >= 64) {
+        const __m128i step = _mm_set_epi64x(0xcad38e8f00000000ULL, 0x653d982200000000ULL);
+        const __m128i join = _mm_set_epi64x(0x9ba54c6f00000000ULL, 0x65673b4600000000ULL);
+        __m128i lanes[4];
+        memcpy(lanes, bytes, 64);
+        lanes[0] = _mm_xor_si128(lanes[0], _mm_cvtsi32_si128(-1));
+        bytes += 64;
+        size -= 64;
+        while (size >= 64) {
+            for (int i = 0; i < 4; i++) {
+                __m128i block;
+                memcpy(&block, bytes + 16 * i, 16);
+                lanes[i] = xs_crc_fold(lanes[i], block, step);
+            }
+            bytes += 64;
+            size -= 64;
+        }
+        for (int i = 1; i < 4; i++)
+            lanes[0] = xs_crc_fold(lanes[0], lanes[i], join);
+
+        /* The initial state is already folded into the first lane. */
+        memcpy(tail, lanes, 16);
+        memcpy(tail + 16, bytes, size);
+        bytes = tail;
+        size += 16;
+        crc = 0;
+    }
+    for (size_t i = 0; i < size; i++) {
+        crc ^= bytes[i];
+        for (int bit = 0; bit < 8; bit++)
+            crc = (crc >> 1) ^ ((crc & 1) ? 0xedb88320u : 0);
+    }
+    return ~crc;
+}
+#else
 static uint32_t xs_crc32(const uint8_t* bytes, size_t size) {
     uint32_t table[8][256];
     for (unsigned i = 0; i < 256; i++) {
@@ -156,6 +207,7 @@ static uint32_t xs_crc32(const uint8_t* bytes, size_t size) {
     for (size_t i = 0; i < size; i++) crc = table[0][(crc ^ bytes[i]) & 255] ^ (crc >> 8);
     return ~crc;
 }
+#endif
 
 static int quantize_projection(const float* input, int K, int N, float* scales, int8_t* rows) {
     for (int n = 0; n < N; n++) {

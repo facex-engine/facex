@@ -64,16 +64,24 @@ static void check_compaction(int fail) {
 }
 
 static void check_crc(void) {
-    /* Cover every possible tail length after a full block. */
-    uint8_t data[24];
-    uint32_t ref = UINT32_MAX;
-    assert(xs_crc32(data, 0) == 0);
+    static const uint8_t check[] = "123456789";
+    assert(xs_crc32(check, 9) == 0xcbf43926u);
+    uint8_t data[1024 + 15];
+    uint32_t seed = 42;
     for (size_t i = 0; i < sizeof(data); i++) {
-        data[i] = (uint8_t)(i * 97 + 31);
-        ref ^= data[i];
-        for (int b = 0; b < 8; b++)
-            ref = (ref >> 1) ^ ((ref & 1) ? 0xedb88320u : 0);
-        assert(xs_crc32(data, i + 1) == ~ref);
+        seed = seed * 1664525u + 1013904223u;
+        data[i] = (uint8_t)(seed >> 24);
+    }
+    /* Compare every alignment, lane boundary and tail with the bit recurrence. */
+    for (size_t offset = 0; offset < 16; offset++) {
+        uint32_t ref = UINT32_MAX;
+        assert(xs_crc32(data + offset, 0) == 0);
+        for (size_t i = 0; i < 1024; i++) {
+            ref ^= data[offset + i];
+            for (int b = 0; b < 8; b++)
+                ref = (ref >> 1) ^ ((ref & 1) ? 0xedb88320u : 0);
+            assert(xs_crc32(data + offset, i + 1) == ~ref);
+        }
     }
 }
 
