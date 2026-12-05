@@ -240,7 +240,8 @@ export declare function alignFace(
 
 /**
  * Load model weights with IndexedDB caching.
- * First call fetches from network and caches; subsequent calls load from cache.
+ * Concurrent callers in one page or worker receive independent buffers.
+ * The promise can resolve before the IndexedDB write finishes.
  * @param url - URL to fetch weights from.
  * @param key - Cache key (e.g. 'det_weights').
  * @param onProgress - Optional progress callback(loaded, total).

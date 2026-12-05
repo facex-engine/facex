@@ -3,7 +3,112 @@ async () => {
     if (!condition) throw new Error(message);
   }
   check(checkWasmSimd(), 'SIMD support');
+  // Hold the cache write open while callers use and transfer their own bytes.
+  const realPut = putCached;
+  const realFetch = globalThis.fetch;
+  let releaseWrite, written;
+  const gate = new Promise(resolve => { releaseWrite = resolve; });
+  let downloads = 0;
+  let writes = 0;
+  try {
+    putCached = (key, bytes) => {
+      writes++;
+      written = gate.then(() => realPut(key, bytes));
+      return written;
+    };
+    globalThis.fetch = (...args) => { downloads++; return realFetch(...args); };
+    const progress = [];
+    const failing = loadWeightsCached('/frame?shared', 'shared', () => { throw Error('listener'); });
+    const isolated = failing.then(() => false, error => error.message === 'listener');
+    const pair = Promise.all([
+      loadWeightsCached('/frame?shared', 'shared'),
+      loadWeightsCached(new URL('/frame?shared', location.href).href, 'shared',
+        (loaded, total) => progress.push([loaded, total]))
+    ]);
+    let deadline;
+    let a, b;
+    try {
+      [a, b] = await Promise.race([pair, new Promise((_, reject) => {
+        deadline = setTimeout(() => reject(Error('Waited for cache persistence')), 3000);
+      })]);
+    } finally {
+      clearTimeout(deadline);
+    }
+    check(await isolated, 'Isolate a failing progress listener');
+    check(a.length && a.buffer !== b.buffer, 'Independent buffers');
+    const first = b[0];
+    a[0] ^= 255;
+    structuredClone(a.buffer, {transfer: [a.buffer]});
+    const late = await loadWeightsCached('/frame?shared', 'shared');
+    check(late[0] === first && b[0] === first, 'Safe mutation and transfer');
+    check(progress.length && progress.at(-1).every(n => n === b.length), 'Final progress');
+    check(downloads === 1 && writes === 1, 'One download and one write');
+    releaseWrite();
+    await written;
+    const saved = await getCached(['shared', new URL('/frame?shared', location.href).href]);
+    check(new Uint8Array(saved)[0] === first, 'Persist unmodified bytes');
+
+    putCached = async () => { throw Error('Storage full'); };
+    await Promise.all([
+      loadWeightsCached('/frame?one', 'different'),
+      loadWeightsCached('/frame?two', 'different'),
+      loadWeightsCached('/frame?one', 'another')
+    ]);
+    check(downloads === 4, 'Keep different URLs and keys separate');
+    await loadWeightsCached('/frame?one', 'different');
+    check(downloads === 5, 'Release shared bytes after a failed write');
+    globalThis.fetch = async () => new Response(null, {status: 503});
+    const results = await Promise.allSettled([
+      loadWeightsCached('/frame?retry', 'retry'),
+      loadWeightsCached('/frame?retry', 'retry')
+    ]);
+    check(results.every(r => r.status === 'rejected' && r.reason.message.includes('503')), 'Shared failure');
+    globalThis.fetch = realFetch;
+    check((await loadWeightsCached('/frame?retry', 'retry')).length === b.length, 'Retry after failure');
+  } finally {
+    releaseWrite();
+    putCached = realPut;
+    globalThis.fetch = realFetch;
+  }
   const urls = {detWeightsUrl: '/det.bin', embWeightsUrl: '/emb.bin', wasmBaseUrl: '/wasm'};
+  const pending = [];
+  let closed = 0;
+  indexedDB.open = () => {
+    const request = {result: {close() { closed++; }}};
+    pending.push(request);
+    if (pending.length === 1) queueMicrotask(() => request.onblocked?.());
+    return request;
+  };
+  let timer;
+  try {
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Blocked cache stalled the download')), 5000);
+    });
+    const downloads = Promise.all([
+      loadWeightsCached('/frame', 'detector'),
+      loadWeightsCached('/frame', 'embedder', () => {})
+    ]);
+    const frames = await Promise.race([downloads, timeout]);
+    check(frames.every(bytes => bytes.length === 160 * 160 * 3), 'Network fallback');
+    check(pending.length === 2, 'Skip writes behind a blocked open');
+    pending[0].onsuccess();
+    pending[1].onerror();
+    check(closed === 1, 'Close the late cache connection');
+  } finally {
+    clearTimeout(timer);
+    delete indexedDB.open;
+  }
+
+  const original = await loadWeightsCached('/frame', 'cache');
+  const fetchFrame = globalThis.fetch;
+  try {
+    globalThis.fetch = () => { throw new Error('Unexpected download on cache hit'); };
+    const cached = await loadWeightsCached('/frame', 'cache');
+    check(cached.length === original.length && cached.every((v, i) => v === original[i]), 'Cached bytes');
+  } finally {
+    globalThis.fetch = fetchFrame;
+  }
+
   const sdk = new FaceXSDK(urls);
   const loading = sdk.load();
   check(loading === sdk.load(), 'Concurrent load');

@@ -38,6 +38,8 @@ export async function recognize(canvas) {
 
 For a video stream, load the SDK once, reuse it across frames and close it when the stream ends. Default weight URLs resolve relative to the page. Cache entries include the resolved URL and model kind. Use versioned asset URLs when replacing a model.
 
+Concurrent loads of the same model kind and URL share a download within one page or worker. Each caller receives its own bytes. The SDK can use them while IndexedDB saves a copy. Closing the page before that write finishes may require another download on the next visit.
+
 Classic script tags load in this order:
 
 ```html
