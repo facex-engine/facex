@@ -40,6 +40,31 @@ func runPoolChild() {
 			}
 			time.Sleep(time.Minute)
 			return
+		case -5, -6, -7:
+			// Hold a partial reply until the caller has canceled and reused its buffers.
+			copy(output, input[:OutputBytes])
+			if _, err := os.Stdout.Write(output[:13]); err != nil {
+				return
+			}
+			if err := os.WriteFile("partial", []byte("ready"), 0600); err != nil {
+				return
+			}
+			for {
+				if _, err := os.Stat("release"); err == nil {
+					break
+				}
+				time.Sleep(time.Millisecond)
+			}
+			switch math.Float32frombits(binary.LittleEndian.Uint32(input)) {
+			case -6:
+				return
+			case -7:
+				binary.LittleEndian.PutUint32(output[OutputBytes-4:], math.Float32bits(float32(math.NaN())))
+			}
+			if _, err := os.Stdout.Write(output[13:]); err != nil {
+				return
+			}
+			continue
 		case -2:
 			_, _ = os.Stdout.Write(output[:13])
 			return

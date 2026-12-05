@@ -49,6 +49,8 @@ type Config struct {
 
 // FaceX is a persistent subprocess wrapping facex-cli --server.
 type FaceX struct {
+	result    [OutputSize]float32
+	poolDone  chan error
 	inputBuf  []byte
 	outputBuf [OutputBytes]byte
 	cmd       *exec.Cmd
@@ -144,42 +146,61 @@ func (fx *FaceX) embed(input, dst []float32) ([]float32, error) {
 	if fx.broken != nil {
 		return nil, fx.broken
 	}
+	if err := fx.pack(input); err != nil {
+		return nil, err
+	}
+	if err := fx.exchange(); err != nil {
+		fx.broken = err
+		return nil, err
+	}
+	return fx.publish(dst), nil
+}
+
+// The caller holds the mutex or exclusively owns a pool slot. Only worker
+// buffers cross the asynchronous boundary, so cancellation releases both
+// caller slices immediately.
+func (fx *FaceX) pack(input []float32) error {
 	buf := fx.inputBuf
 	for i, v := range input {
 		bits := math.Float32bits(v)
 		// An all-ones float32 exponent denotes infinity or NaN.
 		if bits&0x7f800000 == 0x7f800000 {
-			return nil, fmt.Errorf("%w at component %d", errInvalidInput, i)
+			return fmt.Errorf("%w at component %d", errInvalidInput, i)
 		}
 		binary.LittleEndian.PutUint32(buf[i*4:], bits)
 	}
+	return nil
+}
+
+func (fx *FaceX) exchange() error {
+	buf := fx.inputBuf
 	n, err := fx.stdin.Write(buf)
 	if err == nil && n != len(buf) {
 		err = io.ErrShortWrite
 	}
 	if err != nil {
-		fx.broken = fmt.Errorf("stdin write: %w", err)
-		return nil, fx.broken
+		return fmt.Errorf("stdin write: %w", err)
 	}
 	outBuf := fx.outputBuf[:]
 	if _, err := io.ReadFull(fx.stdout, outBuf); err != nil {
-		fx.broken = fmt.Errorf("stdout read: %w", err)
-		return nil, fx.broken
+		return fmt.Errorf("stdout read: %w", err)
 	}
-	var result [OutputSize]float32
-	for i := range result {
+	for i := range fx.result {
 		bits := binary.LittleEndian.Uint32(outBuf[i*4:])
 		if bits&0x7f800000 == 0x7f800000 {
-			fx.broken = fmt.Errorf("facex: nonfinite output at component %d", i)
-			return nil, fx.broken
+			return fmt.Errorf("facex: nonfinite output at component %d", i)
 		}
-		result[i] = math.Float32frombits(bits)
+		fx.result[i] = math.Float32frombits(bits)
 	}
+	return nil
+}
+
+func (fx *FaceX) publish(dst []float32) []float32 {
 	if dst == nil {
 		dst = make([]float32, OutputSize)
 	}
-	copy(dst, result[:])
-	return dst, nil
+	copy(dst, fx.result[:])
+	return dst
 }
 
 // CosSim returns cosine similarity, zero for a zero vector, and NaN for mismatched lengths.

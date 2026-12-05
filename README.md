@@ -79,6 +79,8 @@ In C, call `facex_init(embed_path, detector_path, NULL)` for plain weights. An e
 
 In Go, supply the CLI and weights paths in `facex.Config`. `NewEmbedPool(config, workers, maxWaiting)` runs one persistent engine per worker. Size the worker count against the CPU and memory available to the application. Use `EmbedInto(input, dst)` or `pool.EmbedInto(ctx, input, dst)` to reuse a slice of exactly `facex.OutputSize` floats. Give each concurrent call its own destination. `pool.Load()` reports the number of admitted requests and the combined running and waiting limit.
 
+If callers frequently cancel active requests, try `facex.NewEmbedPoolWithDrain(config, workers, maxWaiting, 8*time.Millisecond)`. The duration is an example. Measure it on your hardware. The caller can reuse both slices as soon as the call returns. The pool briefly keeps the slot and its admission permit while it discards the pending reply. A full valid reply allows reuse of the process. A broken stream, an expired drain timer or pool shutdown stops it. A stalled worker can therefore delay the next request by the drain interval, and a pool with no spare capacity can return `ErrPoolBusy`. Cancellation while waiting for a slot leaves the workers alone. The original constructor uses zero drain time.
+
 From `go/facex`, run `go run ./cmd/visitcompare -roster visits.csv -before old.csv -after - -compact < new.csv` to compare two decision logs. One input may come from standard input. Omit `-compact` for indented JSON.
 
 [Go binding](go/facex/facex.go) · [Concurrent requests](go/facex/pool.go)

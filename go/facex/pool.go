@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"sync"
+	"time"
 )
 
 var (
@@ -17,6 +18,7 @@ var (
 
 // EmbedPool leases each binary stream to exactly one request at a time.
 type EmbedPool struct {
+	drain   time.Duration
 	cfg     Config
 	slots   chan *FaceX
 	permits chan struct{}
@@ -24,15 +26,30 @@ type EmbedPool struct {
 	once    sync.Once
 }
 
-// NewEmbedPool starts workers persistent processes and admits at most
+// NewEmbedPool starts persistent worker processes and admits at most
 // workers + maxWaiting calls. Use zero waiting places for immediate backpressure.
 func NewEmbedPool(cfg Config, workers, maxWaiting int) (*EmbedPool, error) {
+	return NewEmbedPoolWithDrain(cfg, workers, maxWaiting, 0)
+}
+
+// NewEmbedPoolWithDrain lets a canceled exchange finish privately for up to
+// drain after the caller returns. Its slot and admission permit stay occupied.
+// A complete valid reply is discarded and the process can serve another call.
+// A timeout, protocol error or pool shutdown still stops the worker. Zero
+// preserves immediate termination. Choose a bound appropriate for the model.
+func NewEmbedPoolWithDrain(cfg Config, workers, maxWaiting int, drain time.Duration) (*EmbedPool, error) {
+	if drain < 0 {
+		return nil, errors.New("facex: negative drain duration")
+	}
 	if workers < 1 || maxWaiting < 0 || maxWaiting > math.MaxInt-workers {
 		return nil, errors.New("facex: invalid embedding pool capacity")
 	}
 	p := &EmbedPool{
-		cfg: cfg, slots: make(chan *FaceX, workers),
-		permits: make(chan struct{}, workers+maxWaiting), closed: make(chan struct{}),
+		drain:   drain,
+		cfg:     cfg,
+		slots:   make(chan *FaceX, workers),
+		permits: make(chan struct{}, workers+maxWaiting),
+		closed:  make(chan struct{}),
 	}
 	for i := 0; i < workers; i++ {
 		fx, err := New(cfg)
@@ -57,9 +74,8 @@ func stopWorker(fx *FaceX) {
 	_ = fx.stdout.Close()
 }
 
-// Embed returns one 512-component embedding. An interrupted or broken stream
-// is discarded before its slot can serve another caller. Failed requests are
-// returned to the caller; a later request starts a fresh process in that slot.
+// Embed returns one independent embedding. Failed exchanges are never retried.
+// A later request replaces any worker whose stream could not be recovered.
 func (p *EmbedPool) Embed(ctx context.Context, input []float32) ([]float32, error) {
 	return p.embed(ctx, input, nil)
 }
@@ -73,7 +89,7 @@ func (p *EmbedPool) EmbedInto(ctx context.Context, input, dst []float32) error {
 	return err
 }
 
-// Load reports admitted calls and the admission limit, including waiting places.
+// Load includes waiting calls and any canceled exchanges still being drained.
 // The snapshot is intended for monitoring. Use ErrPoolBusy for admission decisions.
 func (p *EmbedPool) Load() (admitted, limit int) {
 	return len(p.permits), cap(p.permits)
@@ -93,19 +109,27 @@ func (p *EmbedPool) embed(ctx context.Context, input, dst []float32) ([]float32,
 	}
 	select {
 	case p.permits <- struct{}{}:
-		defer func() { <-p.permits }()
 	default:
 		return nil, ErrPoolBusy
 	}
 	var fx *FaceX
+	leased, handedOff := false, false
+	defer func() {
+		if !handedOff {
+			if leased {
+				p.slots <- fx
+			}
+			<-p.permits
+		}
+	}()
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-p.closed:
 		return nil, ErrPoolClosed
 	case fx = <-p.slots:
+		leased = true
 	}
-	defer func() { p.slots <- fx }()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -122,36 +146,65 @@ func (p *EmbedPool) embed(ctx context.Context, input, dst []float32) ([]float32,
 		}
 	}
 
-	type reply struct {
-		vector []float32
-		err    error
+	if err := fx.pack(input); err != nil {
+		return nil, err
 	}
-	finished := make(chan reply, 1)
-	go func(worker *FaceX) {
-		v, err := worker.embed(input, dst)
-		finished <- reply{v, err}
-	}(fx)
-
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if fx.poolDone == nil {
+		fx.poolDone = make(chan error, 1)
+	}
+	go func(worker *FaceX) { worker.poolDone <- worker.exchange() }(fx)
 	var failure error
+	running := true
 	select {
-	case result := <-finished:
-		if result.err == nil || errors.Is(result.err, errInvalidInput) {
-			return result.vector, result.err
+	case failure = <-fx.poolDone:
+		running = false
+		if failure == nil {
+			return fx.publish(dst), nil
 		}
-		failure = result.err
-		stopWorker(fx)
 	case <-ctx.Done():
 		failure = ctx.Err()
-		stopWorker(fx)
-		<-finished
+		if p.drain > 0 {
+			handedOff = true
+			go p.drainCanceled(fx)
+			return nil, failure
+		}
 	case <-p.closed:
 		failure = ErrPoolClosed
-		stopWorker(fx)
-		<-finished
 	}
-	_ = fx.Close()
+	discardWorker(fx, running)
 	fx = nil
 	return nil, failure
+}
+
+func discardWorker(fx *FaceX, running bool) {
+	stopWorker(fx)
+	if running {
+		<-fx.poolDone
+	}
+	_ = fx.Close()
+}
+
+// Only a complete reply restores the stream boundary. A stopped process must
+// finish its exchange before Close reaps it or a new request takes the slot.
+func (p *EmbedPool) drainCanceled(fx *FaceX) {
+	timer := time.NewTimer(p.drain)
+	defer timer.Stop()
+	running, reusable := true, false
+	select {
+	case err := <-fx.poolDone:
+		running, reusable = false, err == nil
+	case <-timer.C:
+	case <-p.closed:
+	}
+	if !reusable {
+		discardWorker(fx, running)
+		fx = nil
+	}
+	<-p.permits
+	p.slots <- fx
 }
 
 // Close interrupts active requests, wakes waiters and reaps every subprocess.
