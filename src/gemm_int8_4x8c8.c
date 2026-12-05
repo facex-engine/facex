@@ -40,7 +40,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#ifdef __AVX2__
 #include <immintrin.h>
+#endif
 
 /* ============ Weight packing ============ */
 
@@ -205,9 +207,8 @@ static void gemm_4x8c8_ukernel(
     if (mr > 1) _mm256_storeu_si256((__m256i*)(c + c_stride), vout1);
     if (mr > 2) _mm256_storeu_si256((__m256i*)(c + 2 * c_stride), vout2);
     if (mr > 3) _mm256_storeu_si256((__m256i*)(c + 3 * c_stride), vout3);
-    } return;
-#endif
-
+    }
+#elif defined(__AVX2__)
     /* AVX2: saturation-free s8×s8 via cvtepi8_epi16 + vpmaddwd.
      *
      * Old approach (vpmaddubsw) saturates at s16 when u8*s8 pair > 32767.
@@ -279,6 +280,20 @@ static void gemm_4x8c8_ukernel(
         _mm256_storeu_si256((__m256i*)(c + r * c_stride), result);
     }
     } /* end AVX2 scope */
+#else
+    /* The same packed tiles also work on targets without x86 intrinsics. */
+    (void)col_sums_8;
+    for (int r = 0; r < mr; r++) {
+        int32_t sums[8] = {0};
+        for (int k = 0; k < K; k += 8) {
+            const int8_t* tile = w + (size_t)k * 8;
+            for (int n = 0; n < 8; n++)
+                for (int j = 0; j < 8; j++)
+                    sums[n] += a[r * a_stride + k + j] * tile[n * 8 + j];
+        }
+        memcpy(c + r * c_stride, sums, sizeof(sums));
+    }
+#endif
 }
 
 /* ============ Full GEMM with blocking ============ */
@@ -328,21 +343,18 @@ void int8_gemm_4x8c8(
         for (int n = 0; n < N; n += 8) {
             const int8_t* w_data = (const int8_t*)(w_ptr + 32);
 
-            int32_t acc[4 * 8] __attribute__((aligned(32)));
-            memset(acc, 0, sizeof(acc));
-
+            /* A full panel fits directly in the output. Only the last
+             * partial panel needs a temporary with room for eight columns. */
+            int32_t tail[4 * 8];
+            int full = n + 8 <= N;
+            int32_t* dst = C + (size_t)m * N + n;
             gemm_4x8c8_ukernel(
-                A_eff + (size_t)m * A_stride, A_stride,
-                w_data,
-                acc, 8,
-                K_padded, mr,
-                col_sums + n);  /* pass per-group col_sums for VNNI compensation */
-
-            /* Store to C (col_sums already subtracted inside ukernel for VNNI) */
-            for (int i = 0; i < mr; i++) {
-                for (int j = 0; j < 8 && (n + j) < N; j++) {
-                    C[(size_t)(m + i) * N + (n + j)] = acc[i * 8 + j];
-                }
+                A_eff + (size_t)m * A_stride, A_stride, w_data,
+                full ? dst : tail, full ? N : 8, K_padded, mr,
+                col_sums ? col_sums + n : NULL);
+            if (!full) {
+                for (int i = 0; i < mr; i++)
+                    memcpy(dst + (size_t)i * N, tail + i * 8, (N - n) * sizeof(*dst));
             }
 
             /* Advance weight pointer to next NR group */

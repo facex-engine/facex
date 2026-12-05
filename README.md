@@ -19,7 +19,7 @@ FaceX detects faces, aligns them using five landmarks and computes recognition e
 
 ## Build the native runtime
 
-From the repository root on x86-64 Linux, with Make and a C compiler:
+From the repository root on x86-64 Linux, with Make, a C compiler and Python 3 for the tests, run the following commands.
 
 ```sh
 bash download_weights.sh
@@ -43,6 +43,27 @@ python tools/export_yunet_weights.py data/yunet.onnx weights/yunet_fp32.bin
 | YuNet source ONNX for the command above | 232,589 | `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4` |
 | Exported YuNet binary | 212,940 | `bf2a36bd1a3be7310a1062a22726a089bfee79c29b3cac16e3ffe568d4433d69` |
 | [MobileFaceNet Nano, facex-nano-1.0](https://github.com/facex-engine/facex/releases/download/facex-nano-1.0/facex_nano.onnx) | 802,377 | `bd0094143bb4c7d04a76dcdad4e332f5985847b921ec4d6678c3fd89aaea3889` |
+
+### Compact native XS weights
+
+The default native engine accepts a smaller copy of the same XS model. Export once and pass the new path as the embedding weights to the CLI, C API or Go worker configuration.
+
+```sh
+make cli
+./facex-cli data/edgeface_xs_fp32.bin --export-compact data/edgeface_xs.efq
+```
+
+Use a fresh output path. The exporter accepts plain EFXS input and refuses to overwrite a file. Keep the original for FP32, older runtimes and browser builds. The conversion leaves the model terms unchanged.
+
+| Native files | Original bytes | Compact bytes |
+|---|---:|---:|
+| EdgeFace XS | 7,133,584 | 2,870,924 |
+| YuNet | 212,940 | 212,940 |
+| Total on disk | 7,346,524 | 3,083,864 |
+
+EFQ1 saves the signed bytes and channel scales that the mixed precision loader already derives from large matrices. Other tensors remain floats. The file uses little endian values, exact tensor lengths and a trailing CRC32 for accidental corruption. The loader packs the matrices for the local CPU. Runtime buffers and executable size are separate from the file sizes above.
+
+The compact file from the pinned XS release had SHA256 `516ac9c4e41cae94ac2fc98b7cc16b21c001c5463e6870ad5ba3453d2e6df8d5` in the Linux test below.
 
 ## Run the detector and embedder
 
@@ -91,6 +112,40 @@ On a Linux CI runner, eight live native EdgeFace handles, each warmed with one e
 
 The embedding commands process complete frames until EOF. Each little-endian request is 150,528 bytes and each reply is 2,048 bytes. Keep diagnostics on stderr.
 
+### Check XS latency and recognition parity
+
+On a Xeon Platinum 8573C with GCC 14 and the native build flags, a single warm call to `facex_embed` took a median of 1.46 ms and p95 of 1.84 ms with compact weights. The same test measured 2.36 and 3.06 ms at `293526a`, then 1.90 and 2.31 ms at `3367947`. The new AVX512 kernels reuse filter loads and write scaled VNNI results directly. The smaller file primarily saves storage.
+
+Each build processed the same 6,000 generated aligned crops across 12 rounds with rotating order. Every embedding matched byte for byte. These times include the native call from ctypes and exclude detection, alignment and transport. No measured call finished below 1 ms.
+
+On the original LFW images, the compact build and `3367947` returned identical detection records and embeddings on all 7,701 referenced images. Both scored 5,945 of 6,000 pairs (99.08%), with 11 false accepts, 44 false rejects and no missing pairs. The check pads each image to 256 × 256, selects a large central face and fits a cosine threshold on the other nine folds for each held out fold. These results apply to this build and dataset. Test your own operating threshold before deployment.
+
+To reproduce, build `libfacex.so` at `3367947` in a separate checkout and set `REF` to that library. Install NumPy and Pillow. Set `LFW` to the [original unaligned archive](https://ndownloader.figshare.com/files/5976018). The checker verifies its SHA256 and reads the repository pair list.
+
+```sh
+make libfacex.so
+python3 tests/bench_xs_latency.py \
+  --engine reference "$REF" data/edgeface_xs_fp32.bin \
+  --engine compact ./libfacex.so data/edgeface_xs.efq
+python3 tests/check_xs_lfw.py "$LFW" weights/yunet_fp32.bin \
+  "$REF" data/edgeface_xs_fp32.bin ./libfacex.so data/edgeface_xs.efq
+```
+
+### Measure native inference under load
+
+The XS loader releases redundant projection storage after packing the matrices. The allocator may keep some pages, and startup still needs the full file. Measure resident memory after warming each worker. AVX-512 builds also reuse input values across adjacent matrix panels and accumulate depthwise convolutions in registers for the four XS channel sizes.
+
+To measure the Go pool with one and four simultaneous callers, run the following from the repository root with the XS weights installed.
+
+```sh
+make cli cli-fp32
+export FACEX_POOL_TEST_WEIGHTS="$PWD/data/edgeface_xs_fp32.bin"
+export FACEX_POOL_TEST_EXE="$PWD/facex-cli"
+(cd go/facex && go test -run '^$' -bench '^BenchmarkNativePool$' -benchtime=400x -count=5)
+```
+
+Repeat with `FACEX_POOL_TEST_EXE` pointing to `facex-cli-fp32` for the FP32 build. The benchmark reports embeddings per second and per-request median and p95 latency in milliseconds. It uses a prepared input and includes Go transport and native inference. Camera capture, face detection and gallery search are outside the timer.
+
 ## Models and measurements
 
 The released **facex_nano.onnx** has input **input [1,3,112,112]** and output **embedding [1,256]**. Use five-point ArcFace alignment and planar RGB float32. The training and evaluation scripts convert each 8-bit channel with `(pixel - 127.5) / 128.0`. The graph applies L2 normalization. The original release notes listed 512 dimensions. The hash above identifies the 256-dimensional artifact. [Tagged source](https://github.com/facex-engine/facex/tree/88465996e4cdd2e26d2169f5434bfa608a447b42) · [MobileFaceNet guide](MFN_README.md)
@@ -110,7 +165,7 @@ The historical **3.0 ms** median on an Intel i5-11500 describes the XS recogniti
 
 | Directory | Contents |
 |---|---|
-| [src](src), [include](include), [examples](examples) | Native libraries, public headers, CLI and C examples. The default EdgeFace engine reads EFXS, the v2 engine reads EFX2 and the MobileFaceNet engine reads EFM3 |
+| [src](src), [include](include), [examples](examples) | Native libraries, public headers, CLI and C examples. The default EdgeFace engine reads EFXS and EFQ1, the v2 engine reads EFX2 and the MobileFaceNet engine reads EFM3 |
 | [go/facex](go/facex), [python/facex](python/facex), [docker](docker) | Go workers and galleries, Python SDK, REST service |
 | [wasm](wasm), [docs/demo](docs/demo) | Browser package, worker and hosted ONNX demo |
 | [nn2](nn2/README.md) | Independent native object detector and NVR applications |

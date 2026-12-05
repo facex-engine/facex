@@ -1,14 +1,7 @@
 /*
- * edgeface_engine.c — Native FP32 EdgeFace-XS embedding engine.
- *
- * Loads weights from edgeface_xs_fp32.bin, runs forward pass,
- * outputs 512-dim embedding. Zero dependencies.
- *
- * Architecture: 4 stages × ConvNeXt blocks + 3 SDPA attention + head.
- * All ops in FP32 with AVX2 MatMul.
- *
- * Build: gcc -O3 -march=native -mfma -o fastface_edgexs.exe \
- *   edgeface_engine.c kernels/transformer_ops.c kernels/gemm_int8_4x8c8.c -lm
+ * Native EdgeFace XS inference with 512 output components.
+ * The default build accepts original EFXS and compact EFQ1 weights.
+ * Build the CLI with make cli or the float reference with make cli-fp32.
  */
 
 #include <stdio.h>
@@ -47,7 +40,8 @@ extern void depthwise_conv_nxn_hwc_fp32(const float*, int, int, int, const float
 typedef struct {
     float** tensors;   /* array of float pointers */
     int n_tensors;
-    uint8_t* raw;      /* raw file data */
+    int compact_file;
+    uint8_t* raw;      /* File image during loading, retained tensors after packing. */
     size_t raw_size;
     /* INT8 pre-packed MatMul weights */
     QuantScratch scratch;
@@ -56,6 +50,185 @@ typedef struct {
     float* cached_position;
     PackedFP32* fp;    /* array, indexed same as tensors */
 } Weights;
+
+/* Float counts for the tensors read by the fixed EdgeFace XS graph. */
+static const uint32_t xs_floats[] = {
+    1536, 32, 32, 32, 288, 32, 32, 32, 608, 2432, 128, 1,
+    1, 1, 2432, 608, 32, 32, 288, 32, 32, 32, 608, 2432,
+    128, 2432, 608, 32, 32, 288, 32, 32, 32, 608, 2432, 128,
+    2432, 608, 32, 32, 32, 32, 8192, 64, 1600, 64, 64, 64,
+    2432, 9728, 256, 9728, 2432, 64, 64, 1600, 64, 64, 64, 2432,
+    9728, 256, 9728, 2432, 64, 64, 288, 32, 3, 12544, 4096, 64,
+    64, 64, 2432, 7296, 192, 5, 1, 1, 1, 1, 1, 1,
+    4, 4, 3, 2432, 2432, 64, 64, 4, 64, 64, 2432, 9728,
+    256, 9728, 2432, 64, 64, 64, 64, 25600, 100, 4900, 100, 100,
+    100, 6000, 24000, 400, 24000, 6000, 100, 100, 4900, 100, 100, 100,
+    6000, 24000, 400, 24000, 6000, 100, 100, 4900, 100, 100, 100, 6000,
+    24000, 400, 24000, 6000, 100, 100, 4900, 100, 100, 100, 6000, 24000,
+    400, 24000, 6000, 100, 100, 4900, 100, 100, 100, 6000, 24000, 400,
+    24000, 6000, 100, 100, 4900, 100, 100, 100, 6000, 24000, 400, 24000,
+    6000, 100, 100, 4900, 100, 100, 100, 6000, 24000, 400, 24000, 6000,
+    100, 100, 4900, 100, 100, 100, 6000, 24000, 400, 24000, 6000, 100,
+    100, 306, 34, 306, 34, 3, 100, 100, 6000, 18000, 300, 5,
+    4, 4, 3, 6000, 6000, 100, 100, 4, 100, 100, 6000, 24000,
+    400, 24000, 6000, 100, 100, 100, 100, 76800, 192, 15552, 192, 192,
+    192, 22080, 88320, 768, 88320, 22080, 192, 192, 15552, 192, 192, 192,
+    22080, 88320, 768, 88320, 22080, 192, 192, 432, 48, 432, 48, 432,
+    48, 3, 192, 192, 22080, 66240, 576, 5, 4, 4, 3, 22080,
+    22080, 192, 192, 4, 192, 192, 22080, 88320, 768, 88320, 22080, 192,
+    192, 2, 1, 1, 192, 192, 2, 22080, 58880, 512,
+};
+
+typedef struct { int index, k, n, rows; } Projection;
+static const Projection projections[] = {
+    {8, 32, 19, 784}, {9, 19, 128, 784}, {14, 128, 19, 784}, {15, 19, 32, 784},
+    {22, 32, 19, 784}, {23, 19, 128, 784}, {25, 128, 19, 784}, {26, 19, 32, 784},
+    {33, 32, 19, 784}, {34, 19, 128, 784}, {36, 128, 19, 784}, {37, 19, 32, 784},
+    {48, 64, 38, 196}, {49, 38, 256, 196}, {51, 256, 38, 196}, {52, 38, 64, 196},
+    {59, 64, 38, 196}, {60, 38, 256, 196}, {62, 256, 38, 196}, {63, 38, 64, 196},
+    {74, 64, 38, 196}, {75, 38, 192, 196}, {87, 64, 38, 196}, {88, 38, 64, 196},
+    {94, 64, 38, 196}, {95, 38, 256, 196}, {97, 256, 38, 196}, {98, 38, 64, 196},
+    {109, 100, 60, 49}, {110, 60, 400, 49}, {112, 400, 60, 49}, {113, 60, 100, 49},
+    {120, 100, 60, 49}, {121, 60, 400, 49}, {123, 400, 60, 49}, {124, 60, 100, 49},
+    {131, 100, 60, 49}, {132, 60, 400, 49}, {134, 400, 60, 49}, {135, 60, 100, 49},
+    {142, 100, 60, 49}, {143, 60, 400, 49}, {145, 400, 60, 49}, {146, 60, 100, 49},
+    {153, 100, 60, 49}, {154, 60, 400, 49}, {156, 400, 60, 49}, {157, 60, 100, 49},
+    {164, 100, 60, 49}, {165, 60, 400, 49}, {167, 400, 60, 49}, {168, 60, 100, 49},
+    {175, 100, 60, 49}, {176, 60, 400, 49}, {178, 400, 60, 49}, {179, 60, 100, 49},
+    {186, 100, 60, 49}, {187, 60, 400, 49}, {189, 400, 60, 49}, {190, 60, 100, 49},
+    {200, 100, 60, 49}, {201, 60, 300, 49}, {207, 100, 60, 49}, {208, 60, 100, 49},
+    {214, 100, 60, 49}, {215, 60, 400, 49}, {217, 400, 60, 49}, {218, 60, 100, 49},
+    {229, 192, 115, 9}, {230, 115, 768, 9}, {232, 768, 115, 9}, {233, 115, 192, 9},
+    {240, 192, 115, 9}, {241, 115, 768, 9}, {243, 768, 115, 9}, {244, 115, 192, 9},
+    {256, 192, 115, 9}, {257, 115, 576, 9}, {263, 192, 115, 9}, {264, 115, 192, 9},
+    {270, 192, 115, 9}, {271, 115, 768, 9}, {273, 768, 115, 9}, {274, 115, 192, 9},
+};
+
+#define XS_COUNT (sizeof(xs_floats) / sizeof(xs_floats[0]))
+
+#ifndef FACEX_FP32_ONLY
+/* This selection defines the EFQ1 layout. Version the format before changing it. */
+static int quantized(const Projection* p) {
+    return p->n >= 8 && p->k * p->n >= 4096;
+}
+
+static const Projection* compact_projection(size_t index) {
+    for (size_t i = 0; i < sizeof(projections)/sizeof(*projections); i++) {
+        const Projection* p = &projections[i];
+        if ((size_t)p->index == index && quantized(p)) return p;
+    }
+    return NULL;
+}
+
+/* EFQ1 stores scales followed by signed channel rows, independent of SIMD
+ * packing. All other tensors retain their original float representation. */
+static size_t compact_bytes(size_t index) {
+    const Projection* p = compact_projection(index);
+    return p ? p->n * (sizeof(float) + (size_t)p->k) : xs_floats[index] * sizeof(float);
+}
+
+#if defined(__PCLMUL__) && defined(__SSE2__)
+#include <wmmintrin.h>
+
+/* Fold a reflected 128 bit block into a later block in GF(2). For a gap
+ * of n bits, the low and high multipliers are the 64 bit reversals of
+ * x^(n+63) and x^(n-1) modulo 0x104c11db7. The one bit offset accounts
+ * for the 127 significant bits of a carryless product. */
+static inline __m128i xs_crc_fold(__m128i a, __m128i b, __m128i factors) {
+    __m128i lo = _mm_clmulepi64_si128(a, factors, 0x00);
+    __m128i hi = _mm_clmulepi64_si128(a, factors, 0x11);
+    return _mm_xor_si128(b, _mm_xor_si128(lo, hi));
+}
+
+static uint32_t xs_crc32(const uint8_t* bytes, size_t size) {
+    uint32_t crc = UINT32_MAX;
+    uint8_t tail[16 + 63];
+    if (size >= 64) {
+        const __m128i step = _mm_set_epi64x(0xcad38e8f00000000ULL, 0x653d982200000000ULL);
+        const __m128i join = _mm_set_epi64x(0x9ba54c6f00000000ULL, 0x65673b4600000000ULL);
+        __m128i lanes[4];
+        memcpy(lanes, bytes, 64);
+        lanes[0] = _mm_xor_si128(lanes[0], _mm_cvtsi32_si128(-1));
+        bytes += 64;
+        size -= 64;
+        while (size >= 64) {
+            for (int i = 0; i < 4; i++) {
+                __m128i block;
+                memcpy(&block, bytes + 16 * i, 16);
+                lanes[i] = xs_crc_fold(lanes[i], block, step);
+            }
+            bytes += 64;
+            size -= 64;
+        }
+        for (int i = 1; i < 4; i++)
+            lanes[0] = xs_crc_fold(lanes[0], lanes[i], join);
+
+        /* The initial state is already folded into the first lane. */
+        memcpy(tail, lanes, 16);
+        memcpy(tail + 16, bytes, size);
+        bytes = tail;
+        size += 16;
+        crc = 0;
+    }
+    for (size_t i = 0; i < size; i++) {
+        crc ^= bytes[i];
+        for (int bit = 0; bit < 8; bit++)
+            crc = (crc >> 1) ^ ((crc & 1) ? 0xedb88320u : 0);
+    }
+    return ~crc;
+}
+#else
+static uint32_t xs_crc32(const uint8_t* bytes, size_t size) {
+    uint32_t table[8][256];
+    for (unsigned i = 0; i < 256; i++) {
+        uint32_t x = i;
+        for (int bit = 0; bit < 8; bit++) x = (x >> 1) ^ ((x & 1) ? 0xedb88320u : 0);
+        table[0][i] = x;
+    }
+    /* Each successive table advances a byte contribution by eight bits.
+     * This lets the CPU evaluate eight lookups independently per block. */
+    for (int t = 1; t < 8; t++) {
+        for (unsigned i = 0; i < 256; i++) {
+            uint32_t x = table[t - 1][i];
+            table[t][i] = table[0][x & 255] ^ (x >> 8);
+        }
+    }
+    uint32_t crc = UINT32_MAX;
+    while (size >= 8) {
+        crc = table[7][(crc ^ bytes[0]) & 255] ^
+              table[6][((crc >> 8) ^ bytes[1]) & 255] ^
+              table[5][((crc >> 16) ^ bytes[2]) & 255] ^
+              table[4][(crc >> 24) ^ bytes[3]] ^
+              table[3][bytes[4]] ^ table[2][bytes[5]] ^
+              table[1][bytes[6]] ^ table[0][bytes[7]];
+        bytes += 8;
+        size -= 8;
+    }
+    for (size_t i = 0; i < size; i++) crc = table[0][(crc ^ bytes[i]) & 255] ^ (crc >> 8);
+    return ~crc;
+}
+#endif
+
+static int quantize_projection(const float* input, int K, int N, float* scales, int8_t* rows) {
+    for (int n = 0; n < N; n++) {
+        float mx = 0;
+        for (int k = 0; k < K; k++) {
+            float v = fabsf(input[k * N + n]);
+            if (!isfinite(v)) return -1;
+            if (v > mx) mx = v;
+        }
+        scales[n] = (mx > 1e-8f) ? mx / 127.0f : 1e-8f;
+        for (int k = 0; k < K; k++) {
+            float v = input[k * N + n] / scales[n];
+            int q = (int)(v + (v >= 0 ? 0.5f : -0.5f));
+            if (q > 127) q = 127;
+            if (q < -128) q = -128;
+            rows[n * K + k] = (int8_t)q;
+        }
+    }
+    return 0;
+}
+#endif
 
 static int load_weights(const char* path, Weights* w, const char* license_key) {
     FILE* f = fopen(path, "rb");
@@ -82,37 +255,24 @@ static int load_weights(const char* path, Weights* w, const char* license_key) {
         size -= 20;
     }
 #endif
-    if (size < 8 || memcmp(payload, "EFXS", 4) != 0) return -1;
+    if (size < 8) return -1;
+    w->compact_file = memcmp(payload, "EFQ1", 4) == 0;
+    if (w->compact_file) {
+#ifdef FACEX_FP32_ONLY
+        fprintf(stderr, "Compact weights require the default mixed precision build\n");
+        return -1;
+#else
+        if (size < 12) return -1;
+        size -= 4;
+        uint32_t stored;
+        memcpy(&stored, payload + size, 4);
+        if (xs_crc32(payload, size) != stored) return -1;
+#endif
+    } else if (memcmp(payload, "EFXS", 4) != 0) return -1;
     uint32_t n;
     memcpy(&n, payload + 4, sizeof(n));
-    /* Float counts for the tensors read by the fixed EdgeFace XS graph. */
-    static const uint32_t required[] = {
-        1536, 32, 32, 32, 288, 32, 32, 32, 608, 2432, 128, 1,
-        1, 1, 2432, 608, 32, 32, 288, 32, 32, 32, 608, 2432,
-        128, 2432, 608, 32, 32, 288, 32, 32, 32, 608, 2432, 128,
-        2432, 608, 32, 32, 32, 32, 8192, 64, 1600, 64, 64, 64,
-        2432, 9728, 256, 9728, 2432, 64, 64, 1600, 64, 64, 64, 2432,
-        9728, 256, 9728, 2432, 64, 64, 288, 32, 3, 12544, 4096, 64,
-        64, 64, 2432, 7296, 192, 5, 1, 1, 1, 1, 1, 1,
-        4, 4, 3, 2432, 2432, 64, 64, 4, 64, 64, 2432, 9728,
-        256, 9728, 2432, 64, 64, 64, 64, 25600, 100, 4900, 100, 100,
-        100, 6000, 24000, 400, 24000, 6000, 100, 100, 4900, 100, 100, 100,
-        6000, 24000, 400, 24000, 6000, 100, 100, 4900, 100, 100, 100, 6000,
-        24000, 400, 24000, 6000, 100, 100, 4900, 100, 100, 100, 6000, 24000,
-        400, 24000, 6000, 100, 100, 4900, 100, 100, 100, 6000, 24000, 400,
-        24000, 6000, 100, 100, 4900, 100, 100, 100, 6000, 24000, 400, 24000,
-        6000, 100, 100, 4900, 100, 100, 100, 6000, 24000, 400, 24000, 6000,
-        100, 100, 4900, 100, 100, 100, 6000, 24000, 400, 24000, 6000, 100,
-        100, 306, 34, 306, 34, 3, 100, 100, 6000, 18000, 300, 5,
-        4, 4, 3, 6000, 6000, 100, 100, 4, 100, 100, 6000, 24000,
-        400, 24000, 6000, 100, 100, 100, 100, 76800, 192, 15552, 192, 192,
-        192, 22080, 88320, 768, 88320, 22080, 192, 192, 15552, 192, 192, 192,
-        22080, 88320, 768, 88320, 22080, 192, 192, 432, 48, 432, 48, 432,
-        48, 3, 192, 192, 22080, 66240, 576, 5, 4, 4, 3, 22080,
-        22080, 192, 192, 4, 192, 192, 22080, 88320, 768, 88320, 22080, 192,
-        192, 2, 1, 1, 192, 192, 2, 22080, 58880, 512,
-    };
-    const size_t required_count = sizeof(required) / sizeof(required[0]);
+    const size_t required_count = XS_COUNT;
+    if (w->compact_file && n != required_count) return -1;
     if (n < required_count || n > (size - 8) / 4 || n > INT_MAX) return -1;
     w->n_tensors = (int)n;
     w->tensors = calloc(n, sizeof(*w->tensors));
@@ -123,12 +283,16 @@ static int load_weights(const char* path, Weights* w, const char* license_key) {
         if (size-off < sizeof(bytes)) return -1;
         memcpy(&bytes, payload+off, sizeof(bytes));
         off += sizeof(bytes);
-        if (bytes > size - off || bytes % sizeof(float) ||
-            (i < required_count && bytes / sizeof(float) < required[i])) return -1;
+        if (bytes > size - off || bytes % sizeof(float)) return -1;
+#ifndef FACEX_FP32_ONLY
+        if (w->compact_file && bytes != compact_bytes(i)) return -1;
+#endif
+        if (!w->compact_file && i < required_count && bytes / sizeof(float) < xs_floats[i])
+            return -1;
         w->tensors[i] = (float*)(payload+off);
         off += bytes;
     }
-    return 0;
+    return w->compact_file && off != size ? -1 : 0;
 }
 
 #define W(idx) (weights->tensors[idx])
@@ -408,8 +572,9 @@ void xca_block(float* x_hwc, int H, int W, int C,
     float* proj_temp = t1;
     matmul_wp(x_hwc, proj_temp, HW, C, rank, fp_proj0);
     matmul_wp(proj_temp, x_hwc, HW, rank, C, fp_proj1);
-    for (int i = 0; i < HW * C; i++)
-        x_hwc[i] += proj_b[i % C];
+    for (int hw = 0; hw < HW; hw++)
+        for (int c = 0; c < C; c++)
+            x_hwc[hw*C+c] += proj_b[c];
 
     /* 10. gamma_xca * output + residual_dw (attention residual = after DW+pos) */
     for (int hw = 0; hw < HW; hw++)
@@ -455,6 +620,33 @@ void conv2d_hwc_reorder_weights(float* w, int Cout, int Cin, int KK) {
     (void)reorder_conv_weights(w, Cout, Cin, KK);
 }
 
+#ifdef __AVX512F__
+/* Accumulate an entire downsample pixel before writing it. The tap and
+ * channel order matches the general convolution, including the bias. */
+static inline void downsample_pixel(const float* in, int cin, int width,
+                                    const float* weights, const float* bias,
+                                    int cout, float* out) {
+    int blocks = (cout + 15) / 16;
+    __mmask16 last = 0xffffu >> (16 * blocks - cout);
+    __m512 acc[12];
+    for (int b = 0; b < blocks; b++)
+        acc[b] = _mm512_maskz_loadu_ps(b + 1 == blocks ? last : 0xffff, bias + b * 16);
+    for (int tap = 0; tap < 4; tap++) {
+        const float* src = in + ((tap / 2) * width + tap % 2) * cin;
+        for (int c = 0; c < cin; c++) {
+            __m512 x = _mm512_set1_ps(src[c]);
+            const float* row = weights + (4 * c + tap) * cout;
+            for (int b = 0; b < blocks; b++) {
+                __mmask16 mask = b + 1 == blocks ? last : 0xffff;
+                acc[b] = _mm512_fmadd_ps(x, _mm512_maskz_loadu_ps(mask, row + b * 16), acc[b]);
+            }
+        }
+    }
+    for (int b = 0; b < blocks; b++)
+        _mm512_mask_storeu_ps(out + b * 16, b + 1 == blocks ? last : 0xffff, acc[b]);
+}
+#endif
+
 void conv2d_hwc(const float* in_hwc, int Cin, int H, int W,
                        const float* w, /* REORDERED to [Cin*KK, Cout] */
                        const float* b, int Cout, int K, int stride,
@@ -464,6 +656,16 @@ void conv2d_hwc(const float* in_hwc, int Cin, int H, int W,
     for (int oy = 0; oy < Ho; oy++)
         for (int ox = 0; ox < Wo; ox++) {
             float* o = out_hwc + ((size_t)oy * Wo + ox) * Cout;
+#ifdef __AVX512F__
+            if (K == 2 && stride == 2 && b) {
+                const float* input = in_hwc + ((size_t)oy * W + ox) * 2 * Cin;
+                switch (Cout) {
+                    case 64: downsample_pixel(input, Cin, W, w, b, 64, o); continue;
+                    case 100: downsample_pixel(input, Cin, W, w, b, 100, o); continue;
+                    case 192: downsample_pixel(input, Cin, W, w, b, 192, o); continue;
+                }
+            }
+#endif
             int co = 0;
 #ifdef __AVX2__
             for (; co + 8 <= Cout; co += 8)
@@ -536,8 +738,12 @@ static inline void matmul_wp(const float* A, float* C,
 {
 #ifndef FACEX_FP32_ONLY
     if (fp->quant.packed) {
+#ifdef __AVX512VNNI__
+        matmul_projection_vnni(A, C, M, K, N, &fp->quant, fp->scratch);
+#else
         matmul_dynamic_int8(A, M, K, N, fp->quant.packed, fp->quant.col_sums,
                             fp->quant.w_scales, C, fp->scratch);
+#endif
         return;
     }
 #endif
@@ -668,14 +874,39 @@ static void edgeface_forward(const float* input_chw, /* [3, 112, 112] */
         const float* sw_rearr = W(0);
         const float* sb = W(1);
 
+#ifdef __AVX512F__
+        /* Four adjacent patches share each filter load. */
+        for (int oy = 0; oy < 28; oy++) {
+            for (int ox = 0; ox < 28; ox += 4) {
+                __m512 lo[4], hi[4];
+                for (int r = 0; r < 4; r++) {
+                    lo[r] = _mm512_loadu_ps(sb);
+                    hi[r] = _mm512_loadu_ps(sb + 16);
+                }
+                for (int k = 0; k < 48; k++) {
+                    const float* src = input_chw + (k / 16) * 112 * 112 +
+                                       (oy * 4 + (k / 4) % 4) * 112 + ox * 4 + k % 4;
+                    __m512 w0 = _mm512_loadu_ps(sw_rearr + k * 32);
+                    __m512 w1 = _mm512_loadu_ps(sw_rearr + k * 32 + 16);
+                    for (int r = 0; r < 4; r++) {
+                        __m512 v = _mm512_set1_ps(src[r * 4]);
+                        lo[r] = _mm512_fmadd_ps(v, w0, lo[r]);
+                        hi[r] = _mm512_fmadd_ps(v, w1, hi[r]);
+                    }
+                }
+                for (int r = 0; r < 4; r++) {
+                    float* dst = x + (oy * 28 + ox + r) * 32;
+                    _mm512_storeu_ps(dst, lo[r]);
+                    _mm512_storeu_ps(dst + 16, hi[r]);
+                }
+            }
+        }
+#else
         for (int oy = 0; oy < 28; oy++)
             for (int ox = 0; ox < 28; ox++) {
                 float* o = x + (oy * 28 + ox) * 32;
                 int co = 0;
-#ifdef __AVX512F__
-                for (; co + 16 <= 32; co += 16)
-                    _mm512_storeu_ps(o + co, _mm512_loadu_ps(sb + co));
-#elif defined(__AVX2__)
+#ifdef __AVX2__
                 for (; co + 8 <= 32; co += 8)
                     _mm256_storeu_ps(o + co, _mm256_loadu_ps(sb + co));
 #endif
@@ -687,12 +918,7 @@ static void edgeface_forward(const float* input_chw, /* [3, 112, 112] */
                             float iv = input_chw[(size_t)ci*112*112 + (oy*4+ky)*112 + ox*4+kx];
                             const float* wrow = sw_rearr + (ci*16 + ky*4 + kx) * 32;
                             co = 0;
-#ifdef __AVX512F__
-                            __m512 va16 = _mm512_set1_ps(iv);
-                            for (; co + 16 <= 32; co += 16)
-                                _mm512_storeu_ps(o+co, _mm512_fmadd_ps(va16, _mm512_loadu_ps(wrow+co),
-                                    _mm512_loadu_ps(o+co)));
-#elif defined(__AVX2__)
+#ifdef __AVX2__
                             __m256 va = _mm256_set1_ps(iv);
                             for (; co + 8 <= 32; co += 8)
                                 _mm256_storeu_ps(o+co, _mm256_fmadd_ps(va, _mm256_loadu_ps(wrow+co),
@@ -702,6 +928,7 @@ static void edgeface_forward(const float* input_chw, /* [3, 112, 112] */
                                 o[co] += iv * wrow[co];
                         }
             }
+#endif
     }
 
     layer_norm_fp32(x, 784, 32, W(2), W(3), 1e-6f, x);
@@ -931,6 +1158,35 @@ static void release_weights(Weights* w) {
     memset(w, 0, sizeof(*w));
 }
 
+/* Packed projections own their data. The remaining tensors occur in file
+ * order, so moving them toward the start never overwrites an unread tensor.
+ * Both plain and decrypted inputs have passed the same size checks here. */
+static void compact_weights(Weights* w) {
+    const size_t count = XS_COUNT;
+    size_t used = 0;
+    for (size_t i = 0; i < count; i++) {
+        if (w->fp[i].data || w->fp[i].quant.packed) continue;
+        size_t bytes = xs_floats[i] * sizeof(float);
+        memmove(w->raw + used, w->tensors[i], bytes);
+        used += bytes;
+    }
+
+    /* A failed shrink leaves the original allocation usable. Rebuild every
+     * pointer even when the allocator returns the same address. */
+    uint8_t* smaller = realloc(w->raw, used);
+    if (smaller) {
+        w->raw = smaller;
+        w->raw_size = used;
+    }
+    size_t offset = 0;
+    for (int i = 0; i < w->n_tensors; i++) {
+        w->tensors[i] = NULL;
+        if ((size_t)i >= count || w->fp[i].data || w->fp[i].quant.packed) continue;
+        w->tensors[i] = (float*)(w->raw + offset);
+        offset += xs_floats[i] * sizeof(float);
+    }
+}
+
 static int engine_init(const char* weights_path, Weights* weights, const char* license_key) {
     memset(weights, 0, sizeof(*weights));
     if (load_weights(weights_path, weights, license_key) != 0) {
@@ -942,35 +1198,15 @@ static int engine_init(const char* weights_path, Weights* weights, const char* l
 
     weights->workspace = malloc((size_t)784 * (32 + 32 + 19 + 128) * sizeof(float));
     if (!weights->workspace) goto fail;
-    static const struct { int index, k, n, rows; } projections[] = {
-        {8, 32, 19, 784}, {9, 19, 128, 784}, {14, 128, 19, 784}, {15, 19, 32, 784},
-        {22, 32, 19, 784}, {23, 19, 128, 784}, {25, 128, 19, 784}, {26, 19, 32, 784},
-        {33, 32, 19, 784}, {34, 19, 128, 784}, {36, 128, 19, 784}, {37, 19, 32, 784},
-        {48, 64, 38, 196}, {49, 38, 256, 196}, {51, 256, 38, 196}, {52, 38, 64, 196},
-        {59, 64, 38, 196}, {60, 38, 256, 196}, {62, 256, 38, 196}, {63, 38, 64, 196},
-        {74, 64, 38, 196}, {75, 38, 192, 196}, {87, 64, 38, 196}, {88, 38, 64, 196},
-        {94, 64, 38, 196}, {95, 38, 256, 196}, {97, 256, 38, 196}, {98, 38, 64, 196},
-        {109, 100, 60, 49}, {110, 60, 400, 49}, {112, 400, 60, 49}, {113, 60, 100, 49},
-        {120, 100, 60, 49}, {121, 60, 400, 49}, {123, 400, 60, 49}, {124, 60, 100, 49},
-        {131, 100, 60, 49}, {132, 60, 400, 49}, {134, 400, 60, 49}, {135, 60, 100, 49},
-        {142, 100, 60, 49}, {143, 60, 400, 49}, {145, 400, 60, 49}, {146, 60, 100, 49},
-        {153, 100, 60, 49}, {154, 60, 400, 49}, {156, 400, 60, 49}, {157, 60, 100, 49},
-        {164, 100, 60, 49}, {165, 60, 400, 49}, {167, 400, 60, 49}, {168, 60, 100, 49},
-        {175, 100, 60, 49}, {176, 60, 400, 49}, {178, 400, 60, 49}, {179, 60, 100, 49},
-        {186, 100, 60, 49}, {187, 60, 400, 49}, {189, 400, 60, 49}, {190, 60, 100, 49},
-        {200, 100, 60, 49}, {201, 60, 300, 49}, {207, 100, 60, 49}, {208, 60, 100, 49},
-        {214, 100, 60, 49}, {215, 60, 400, 49}, {217, 400, 60, 49}, {218, 60, 100, 49},
-        {229, 192, 115, 9}, {230, 115, 768, 9}, {232, 768, 115, 9}, {233, 115, 192, 9},
-        {240, 192, 115, 9}, {241, 115, 768, 9}, {243, 768, 115, 9}, {244, 115, 192, 9},
-        {256, 192, 115, 9}, {257, 115, 576, 9}, {263, 192, 115, 9}, {264, 115, 192, 9},
-        {270, 192, 115, 9}, {271, 115, 768, 9}, {273, 768, 115, 9}, {274, 115, 192, 9},
-    };
     extern void pack_b_fp32(const float*, int, int, float*);
     extern int packed_b_fp32_size(int, int);
 #ifndef FACEX_FP32_ONLY
+    size_t input_size = 0;
+#ifndef __AVX512VNNI__
     extern void pack_weights_4x8c8(const int8_t*, const float*, int, int, void*, int32_t*);
     extern int packed_weights_size_4x8c8(int, int);
-    size_t input_size = 0, output_size = 0;
+    size_t output_size = 0;
+#endif
 #endif
     for (size_t i = 0; i < sizeof(projections)/sizeof(*projections); i++) {
         int idx = projections[i].index, K = projections[i].k, N = projections[i].n;
@@ -978,46 +1214,50 @@ static int engine_init(const char* weights_path, Weights* weights, const char* l
         fp->K = K;
         fp->N = N;
 #ifndef FACEX_FP32_ONLY
-        if (N >= 8 && K * N >= 4096) {
-            float* w_fp32 = weights->tensors[idx]; /* [K, N] row-major */
-
-            /* Quantize per-output-channel: transpose to [N, K], quantize per N */
-            int8_t* w_int8 = (int8_t*)malloc((size_t)N * K);
-            float* w_scales = (float*)malloc(N * sizeof(float));
-
-            fp->quant.w_scales = w_scales;
-            if (!w_int8 || !w_scales) { free(w_int8); goto fail; }
-            for (int n = 0; n < N; n++) {
-                float mx = 0;
-                for (int k = 0; k < K; k++) {
-                    float v = w_fp32[k * N + n];
-                    if (v < 0) v = -v;
-                    if (v > mx) mx = v;
+        if (quantized(&projections[i])) {
+            float* scales = malloc(N * sizeof(float));
+            fp->quant.w_scales = scales;
+            if (!scales) goto fail;
+            const float* tensor = weights->tensors[idx];
+            int8_t* temporary = NULL;
+            const int8_t* rows_data;
+            if (weights->compact_file) {
+                memcpy(scales, tensor, N * sizeof(float));
+                for (int n = 0; n < N; n++)
+                    if (!isfinite(scales[n]) || scales[n] <= 0) goto fail;
+                rows_data = (const int8_t*)(tensor + N);
+            } else {
+                temporary = malloc((size_t)N * K);
+                if (!temporary) goto fail;
+                if (quantize_projection(tensor, K, N, scales, temporary) != 0) {
+                    free(temporary);
+                    goto fail;
                 }
-                w_scales[n] = (mx > 1e-8f) ? mx / 127.0f : 1e-8f;
-                for (int k = 0; k < K; k++) {
-                    float v = w_fp32[k * N + n] / w_scales[n];
-                    int q = (int)(v + (v >= 0 ? 0.5f : -0.5f));
-                    if (q > 127) q = 127; if (q < -128) q = -128;
-                    w_int8[n * K + k] = (int8_t)q; /* [N, K] layout for c8 pack */
-                }
+                rows_data = temporary;
             }
 
+#ifdef __AVX512VNNI__
+            if (pack_projection_vnni(&fp->quant, rows_data, K, N) != 0) {
+                free(temporary);
+                goto fail;
+            }
+#else
             int pw_size = packed_weights_size_4x8c8(K, N);
             void* packed = malloc(pw_size);
             int32_t* col_sums = (int32_t*)calloc(((N+7)&~7), sizeof(int32_t));
-
-
             fp->quant.packed = packed;
             fp->quant.col_sums = col_sums;
-            if (!packed || !col_sums) { free(w_int8); goto fail; }
-            pack_weights_4x8c8(w_int8, NULL, K, N, packed, col_sums);
-            free(w_int8);
+            if (!packed || !col_sums) { free(temporary); goto fail; }
+            pack_weights_4x8c8(rows_data, NULL, K, N, packed, col_sums);
+#endif
+            free(temporary);
             fp->scratch = &weights->scratch;
             size_t rows = projections[i].rows;
-            size_t a = rows * ((K + 7) & ~7), y = rows * N;
+            size_t a = rows * ((K + 7) & ~7);
             if (a > input_size) input_size = a;
-            if (y > output_size) output_size = y;
+#ifndef __AVX512VNNI__
+            if (rows * N > output_size) output_size = rows * N;
+#endif
             continue;
         }
 #endif
@@ -1032,11 +1272,15 @@ static int engine_init(const char* weights_path, Weights* weights, const char* l
     }
 #ifndef FACEX_FP32_ONLY
     weights->scratch.input = malloc(input_size);
+    if (!weights->scratch.input) goto fail;
+#ifndef __AVX512VNNI__
     weights->scratch.output = malloc(output_size * sizeof(int32_t));
-    if (!weights->scratch.input || !weights->scratch.output) goto fail;
+    if (!weights->scratch.output) goto fail;
+#endif
 #endif
 
-    /* Simpler: transpose in-place in the weight buffer */
+    compact_weights(weights);
+
     /* DW weights are [C, K*K] stored contiguously. Transpose to [K*K, C] */
     {
         /* Stage 0: C=32, K=3, indices 4,18,29 */
@@ -1137,6 +1381,74 @@ fail:
 
 /* ============ Main ============ */
 #if !defined(FACEX_LIB) || defined(FACEX_BUILD_CLI)
+#ifndef FACEX_FP32_ONLY
+#ifndef _WIN32
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
+static FILE* create_compact_file(const char* path) {
+#ifdef _WIN32
+    return fopen(path, "wbx");
+#else
+    /* Enforce exclusive creation even on systems that ignore extra fopen flags. */
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0666);
+    if (fd < 0) return NULL;
+    FILE* f = fdopen(fd, "wb");
+    if (!f) {
+        close(fd);
+        remove(path);
+    }
+    return f;
+#endif
+}
+
+static int export_compact(const char* input, const char* output) {
+    Weights w = {0};
+    uint8_t* file = NULL;
+    int ok = 0;
+    /* Only convert plain XS files. Never remove an encrypted container. */
+    if (load_weights(input, &w, NULL) != 0 || w.compact_file) goto done;
+    size_t size = 12;
+    for (size_t i = 0; i < XS_COUNT; i++) size += 4 + compact_bytes(i);
+    file = malloc(size);
+    if (!file) goto done;
+    memcpy(file, "EFQ1", 4);
+    uint32_t count = XS_COUNT;
+    memcpy(file + 4, &count, 4);
+    size_t offset = 8;
+    for (size_t i = 0; i < XS_COUNT; i++) {
+        const Projection* p = compact_projection(i);
+        uint32_t bytes = (uint32_t)compact_bytes(i);
+        memcpy(file + offset, &bytes, 4);
+        offset += 4;
+        if (p) {
+            float* scales = (float*)(file + offset);
+            int8_t* rows = (int8_t*)(scales + p->n);
+            if (quantize_projection(w.tensors[i], p->k, p->n, scales, rows) != 0) goto done;
+        } else {
+            memcpy(file + offset, w.tensors[i], bytes);
+        }
+        offset += bytes;
+    }
+    uint32_t crc = xs_crc32(file, offset);
+    memcpy(file + offset, &crc, 4);
+    FILE* f = create_compact_file(output);
+    if (!f) {
+        perror(output);
+        goto done;
+    }
+    ok = fwrite(file, 1, size, f) == size;
+    if (fclose(f) != 0) ok = 0;
+    if (!ok) remove(output);
+done:
+    free(file);
+    release_weights(&w);
+    if (!ok) fprintf(stderr, "Could not export compact XS weights\n");
+    return ok ? 0 : 1;
+}
+#endif
+
 int main(int argc, char** argv) {
 #ifdef FACEX_BUILD_CLI
     extern int facex_cli_detect(int, char **);
@@ -1145,6 +1457,14 @@ int main(int argc, char** argv) {
     const char* license_key = NULL;
     const char* weights_path = "data/edgeface_xs_fp32.bin";
     if (argc > 1) weights_path = argv[1];
+
+    if (argc > 2 && strcmp(argv[2], "--export-compact") == 0) {
+#ifndef FACEX_FP32_ONLY
+        if (argc == 4) return export_compact(weights_path, argv[3]);
+#endif
+        fprintf(stderr, "Use facex-cli INPUT --export-compact NEW_FILE with the default build\n");
+        return 1;
+    }
 
     /* Parse --license KEY from args or LICENSE_KEY env */
     for (int i = 1; i < argc - 1; i++) {

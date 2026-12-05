@@ -1,6 +1,7 @@
 # === Model weights (intellectual property) ===
 *.onnx
 *.bin
+*.efq
 *.pt
 *.pth
 *.engine

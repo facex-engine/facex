@@ -132,12 +132,15 @@ jobs:
         with:
           go-version: '1.22.x'
           cache: false
-      - name: Run portable FP32 inference on Apple Silicon
+      - name: Verify compact and FP32 inference on Apple Silicon
         run: |
           test "$(uname -m)" = arm64
-          make cli-fp32 CFLAGS="-O3"
+          make cli cli-fp32 CFLAGS="-O3"
           bash download_weights.sh
+          python3 tests/check_compact_xs.py ./facex-cli ./facex-cli-fp32 data/edgeface_xs_fp32.bin
+          ./facex-cli data/edgeface_xs_fp32.bin --export-compact "$RUNNER_TEMP/xs.efq"
           cd go/facex
+          FACEX_POOL_TEST_EXE="$GITHUB_WORKSPACE/facex-cli" FACEX_POOL_TEST_WEIGHTS="$RUNNER_TEMP/xs.efq" go test -race -v -timeout=90s -run '^TestPoolRealEngine$' -count=1 ./...
           FACEX_POOL_TEST_EXE="$GITHUB_WORKSPACE/facex-cli-fp32" FACEX_POOL_TEST_WEIGHTS="$GITHUB_WORKSPACE/data/edgeface_xs_fp32.bin" go test -race -v -timeout=90s -run '^TestPoolRealEngine$' -count=1 ./...
   frvt:
     runs-on: ubuntu-24.04

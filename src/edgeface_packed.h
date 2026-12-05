@@ -21,6 +21,10 @@ typedef struct {
 } PackedFP32;
 
 #ifndef FACEX_FP32_ONLY
+#ifdef __AVX512VNNI__
+int pack_projection_vnni(PackedMM*, const int8_t*, int, int);
+void matmul_projection_vnni(const float*, float*, int, int, int, const PackedMM*, QuantScratch*);
+#endif
 void matmul_dynamic_int8(const float *, int, int, int, const void *, const int32_t *,
                          const float *, float *, QuantScratch *);
 #endif

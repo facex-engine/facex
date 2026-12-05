@@ -17,10 +17,17 @@ endif
 
 all: lib cli detect-lib v2-cli
 
+# The native pool uses Linux futexes or Windows events. Darwin runs each
+# handle serially and can still serve concurrent requests with separate handles.
+POOL = threadpool
+ifeq ($(shell uname -s),Darwin)
+  POOL = threadpool_stub
+endif
+
 # Static library
 lib: libfacex.a
 
-LIBOBJ = facex.o transformer_ops.o gemm_int8_4x8c8.o threadpool.o detect.o align.o weight_crypto.o
+LIBOBJ = facex.o transformer_ops.o gemm_int8_4x8c8.o $(POOL).o detect.o align.o weight_crypto.o
 
 libfacex.a: $(LIBOBJ)
 	$(AR) rcs $@ $^
@@ -35,7 +42,7 @@ cli: facex-cli$(EXT)
 
 CLI_COMMON = src/facex.c src/cli_detect.c src/detect.c src/align.c src/transformer_ops.c src/weight_crypto.c
 CLI_HEADERS = src/edgeface_engine.c src/edgeface_packed.h src/threadpool.h include/facex.h include/detect.h
-CLI_SRC = $(CLI_COMMON) src/threadpool.c src/gemm_int8_4x8c8.c
+CLI_SRC = $(CLI_COMMON) src/$(POOL).c src/gemm_int8_4x8c8.c
 FP32_SRC = $(CLI_COMMON) src/threadpool_stub.c
 
 facex-cli$(EXT): $(CLI_SRC) $(CLI_HEADERS)
@@ -70,9 +77,10 @@ facex-encrypt$(EXT): src/weight_crypto.c
 	$(CC) $(CFLAGS) -DWEIGHT_CRYPTO_MAIN -o $@ $< $(LDFLAGS)
 
 .PHONY: check
-check: nn2-gemm-test$(EXT) kernel-test$(EXT) mfn-depthwise-test$(EXT) geometry-test$(EXT) motion-phase-test$(EXT)
+check: nn2-gemm-test$(EXT) kernel-test$(EXT) compact-weights-test$(EXT) mfn-depthwise-test$(EXT) geometry-test$(EXT) motion-phase-test$(EXT)
 	./nn2-gemm-test$(EXT)
 	./kernel-test$(EXT)
+	./compact-weights-test$(EXT)
 	./mfn-depthwise-test$(EXT)
 	./geometry-test$(EXT)
 	./motion-phase-test$(EXT)
@@ -92,10 +100,14 @@ mfn-depthwise-test$(EXT): tests/mfn_depthwise.c src/facex_mfn.c include/facex_mf
 kernel-test$(EXT): tests/packed_math.c libfacex.a
 	$(CC) $(CFLAGS) -Iinclude -o $@ $^ $(LDFLAGS)
 
+compact-weights-test$(EXT): tests/compact_weights.c src/edgeface_engine.c src/edgeface_packed.h libfacex.a
+	$(CC) $(CFLAGS) -Iinclude -o $@ $< libfacex.a $(LDFLAGS)
+
 # Golden test
-test: check golden-test$(EXT)
+test: check golden-test$(EXT) cli cli-fp32
 	@echo "Running golden test..."
 	@./golden-test$(EXT) data/edgeface_xs_fp32.bin
+	python3 tests/check_compact_xs.py ./facex-cli$(EXT) ./facex-cli-fp32$(EXT) data/edgeface_xs_fp32.bin
 
 golden-test$(EXT): tests/golden_test.c libfacex.a
 	$(CC) $(CFLAGS) -Iinclude -o $@ $^ $(LDFLAGS)
@@ -103,7 +115,7 @@ golden-test$(EXT): tests/golden_test.c libfacex.a
 # Parametric v2 engine (loads EFX2 .bin, supports nano/tiny/standard/xs)
 v2-cli: facex-v2$(EXT)
 
-facex-v2$(EXT): src/edgeface_packed.h src/edgeface_engine_v2.c src/edgeface_engine.c src/transformer_ops.c src/gemm_int8_4x8c8.c src/threadpool.c
+facex-v2$(EXT): src/edgeface_packed.h src/edgeface_engine_v2.c src/edgeface_engine.c src/transformer_ops.c src/gemm_int8_4x8c8.c src/$(POOL).c
 	$(CC) $(CFLAGS) -DV2_STANDALONE -DFACEX_LIB -Iinclude -o $@ $(filter %.c,$^) $(LDFLAGS)
 	@echo "Built facex-v2$(EXT)"
 
@@ -128,4 +140,4 @@ libdetect.a: detect.o
 	$(AR) rcs $@ $^
 
 clean:
-	rm -f libfacex.so libfacex.a libdetect.a facex-cli$(EXT) facex-cli-fp32$(EXT) facex-example$(EXT) facex-encrypt$(EXT) golden-test$(EXT) facex-v2$(EXT) facex-mfn$(EXT) kernel-test$(EXT) mfn-depthwise-test$(EXT) geometry-test$(EXT) motion-phase-test$(EXT) nn2-gemm-test$(EXT) example_mfn$(EXT) *.o $(LIBOBJ:.o=.d)
+	rm -f libfacex.so libfacex.a libdetect.a facex-cli$(EXT) facex-cli-fp32$(EXT) facex-example$(EXT) facex-encrypt$(EXT) golden-test$(EXT) facex-v2$(EXT) facex-mfn$(EXT) kernel-test$(EXT) compact-weights-test$(EXT) mfn-depthwise-test$(EXT) geometry-test$(EXT) motion-phase-test$(EXT) nn2-gemm-test$(EXT) example_mfn$(EXT) *.o $(LIBOBJ:.o=.d)
