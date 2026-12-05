@@ -100,6 +100,7 @@ func New(cfg Config) (*FaceX, error) {
 	if err != nil {
 		return nil, err
 	}
+	tuneInputPipe(stdin)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		_ = stdin.Close()
