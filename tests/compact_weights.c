@@ -63,7 +63,22 @@ static void check_compaction(int fail) {
     free(w.tensors);
 }
 
+static void check_crc(void) {
+    /* Cover every possible tail length after a full block. */
+    uint8_t data[24];
+    uint32_t ref = UINT32_MAX;
+    assert(xs_crc32(data, 0) == 0);
+    for (size_t i = 0; i < sizeof(data); i++) {
+        data[i] = (uint8_t)(i * 97 + 31);
+        ref ^= data[i];
+        for (int b = 0; b < 8; b++)
+            ref = (ref >> 1) ^ ((ref & 1) ? 0xedb88320u : 0);
+        assert(xs_crc32(data, i + 1) == ~ref);
+    }
+}
+
 int main(void) {
+    check_crc();
     check_compaction(0);
     check_compaction(1);
     puts("Weight relocation and failed shrink passed");

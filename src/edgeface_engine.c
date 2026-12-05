@@ -128,14 +128,32 @@ static size_t compact_bytes(size_t index) {
 }
 
 static uint32_t xs_crc32(const uint8_t* bytes, size_t size) {
-    uint32_t table[256];
+    uint32_t table[8][256];
     for (unsigned i = 0; i < 256; i++) {
         uint32_t x = i;
         for (int bit = 0; bit < 8; bit++) x = (x >> 1) ^ ((x & 1) ? 0xedb88320u : 0);
-        table[i] = x;
+        table[0][i] = x;
+    }
+    /* Each successive table advances a byte contribution by eight bits.
+     * This lets the CPU evaluate eight lookups independently per block. */
+    for (int t = 1; t < 8; t++) {
+        for (unsigned i = 0; i < 256; i++) {
+            uint32_t x = table[t - 1][i];
+            table[t][i] = table[0][x & 255] ^ (x >> 8);
+        }
     }
     uint32_t crc = UINT32_MAX;
-    for (size_t i = 0; i < size; i++) crc = table[(crc ^ bytes[i]) & 255] ^ (crc >> 8);
+    while (size >= 8) {
+        crc = table[7][(crc ^ bytes[0]) & 255] ^
+              table[6][((crc >> 8) ^ bytes[1]) & 255] ^
+              table[5][((crc >> 16) ^ bytes[2]) & 255] ^
+              table[4][(crc >> 24) ^ bytes[3]] ^
+              table[3][bytes[4]] ^ table[2][bytes[5]] ^
+              table[1][bytes[6]] ^ table[0][bytes[7]];
+        bytes += 8;
+        size -= 8;
+    }
+    for (size_t i = 0; i < size; i++) crc = table[0][(crc ^ bytes[i]) & 255] ^ (crc >> 8);
     return ~crc;
 }
 
