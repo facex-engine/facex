@@ -79,6 +79,26 @@ In C, call `facex_init(embed_path, detector_path, NULL)` for plain weights. An e
 
 In Go, supply the CLI and weights paths in `facex.Config`. `NewEmbedPool(config, workers, maxWaiting)` runs one persistent engine per worker. Size the worker count against the CPU and memory available to the application. [Go binding](go/facex/facex.go) · [Concurrent requests](go/facex/pool.go)
 
+### Faster gallery search in Go
+
+With 4,096 enrolled vectors, [packed search](go/facex/packed.go) cut lookup time from **1.67 ms to 166 µs** in the default amd64 build. The index uses integer dot products to rule out distant candidates. It keeps the original vectors for exact scoring, including ties and close runners up.
+
+Call `packed, err := gallery.WithPackedSearch()` once per enrollment snapshot. After checking the error, reuse `packed` across goroutines for `Identify` and `IdentifyBatch`. Rebuild it when the live gallery revision changes. The original gallery and `Screen` stay unchanged.
+
+| Go build | Original lookup | Packed lookup |
+|---|---:|---:|
+| Default amd64 (SSE2) | 1,671 µs | 166 µs |
+| `GOAMD64=v3` (AVX2) | 1,723 µs | 105 µs |
+
+These are medians of five benchmark runs on a Linux Xeon Platinum 8573C with Go 1.23.12 and one worker. The [benchmark](go/facex/packed_test.go) alternates synthetic matches and independent queries, with one vector per identity, a score threshold of 0.30 and a margin of 0.03. It measures lookup on prepared embeddings and excludes model inference and index construction.
+
+Budget 536 extra bytes per enrolled view on amd64. Other architectures and `purego` builds use portable Go. Measure your workload, especially for small galleries, large margins or frequent enrollment changes.
+
+```sh
+cd go/facex
+GOMAXPROCS=1 go test -run '^$' -bench '^BenchmarkGallerySearch$' -benchtime=500ms -count=5 -benchmem
+```
+
 On a Linux CI runner, eight live native EdgeFace handles, each warmed with one embedding, increased anonymous RSS by a median of **76.6 MiB**, down from **117.9 MiB** at commit `5f10ce0` (three runs per revision). All 135 fixture-crop embeddings matched the previous revision byte for byte within each of the two build modes. These measurements cover model memory and numerical compatibility. [Comparison run](https://github.com/facex-engine/facex/actions/runs/46050152862)
 
 ### Binary CLI protocol
