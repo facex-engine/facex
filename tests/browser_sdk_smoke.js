@@ -3,6 +3,73 @@ async () => {
     if (!condition) throw new Error(message);
   }
   check(checkWasmSimd(), 'SIMD support');
+  // Hold the cache write open while callers use and transfer their own bytes.
+  const realPut = putCached;
+  const realFetch = globalThis.fetch;
+  let releaseWrite, written;
+  const gate = new Promise(resolve => { releaseWrite = resolve; });
+  let downloads = 0;
+  let writes = 0;
+  try {
+    putCached = (key, bytes) => {
+      writes++;
+      written = gate.then(() => realPut(key, bytes));
+      return written;
+    };
+    globalThis.fetch = (...args) => { downloads++; return realFetch(...args); };
+    const progress = [];
+    const failing = loadWeightsCached('/frame?shared', 'shared', () => { throw Error('listener'); });
+    const isolated = failing.then(() => false, error => error.message === 'listener');
+    const pair = Promise.all([
+      loadWeightsCached('/frame?shared', 'shared'),
+      loadWeightsCached(new URL('/frame?shared', location.href).href, 'shared',
+        (loaded, total) => progress.push([loaded, total]))
+    ]);
+    let deadline;
+    let a, b;
+    try {
+      [a, b] = await Promise.race([pair, new Promise((_, reject) => {
+        deadline = setTimeout(() => reject(Error('Waited for cache persistence')), 3000);
+      })]);
+    } finally {
+      clearTimeout(deadline);
+    }
+    check(await isolated, 'Isolate a failing progress listener');
+    check(a.length && a.buffer !== b.buffer, 'Independent buffers');
+    const first = b[0];
+    a[0] ^= 255;
+    structuredClone(a.buffer, {transfer: [a.buffer]});
+    const late = await loadWeightsCached('/frame?shared', 'shared');
+    check(late[0] === first && b[0] === first, 'Safe mutation and transfer');
+    check(progress.length && progress.at(-1).every(n => n === b.length), 'Final progress');
+    check(downloads === 1 && writes === 1, 'One download and one write');
+    releaseWrite();
+    await written;
+    const saved = await getCached(['shared', new URL('/frame?shared', location.href).href]);
+    check(new Uint8Array(saved)[0] === first, 'Persist unmodified bytes');
+
+    putCached = async () => { throw Error('Storage full'); };
+    await Promise.all([
+      loadWeightsCached('/frame?one', 'different'),
+      loadWeightsCached('/frame?two', 'different'),
+      loadWeightsCached('/frame?one', 'another')
+    ]);
+    check(downloads === 4, 'Keep different URLs and keys separate');
+    await loadWeightsCached('/frame?one', 'different');
+    check(downloads === 5, 'Release shared bytes after a failed write');
+    globalThis.fetch = async () => new Response(null, {status: 503});
+    const results = await Promise.allSettled([
+      loadWeightsCached('/frame?retry', 'retry'),
+      loadWeightsCached('/frame?retry', 'retry')
+    ]);
+    check(results.every(r => r.status === 'rejected' && r.reason.message.includes('503')), 'Shared failure');
+    globalThis.fetch = realFetch;
+    check((await loadWeightsCached('/frame?retry', 'retry')).length === b.length, 'Retry after failure');
+  } finally {
+    releaseWrite();
+    putCached = realPut;
+    globalThis.fetch = realFetch;
+  }
   const urls = {detWeightsUrl: '/det.bin', embWeightsUrl: '/emb.bin', wasmBaseUrl: '/wasm'};
   const pending = [];
   let closed = 0;
