@@ -21,6 +21,7 @@ package facex
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -48,6 +49,8 @@ type Config struct {
 
 // FaceX is a persistent subprocess wrapping facex-cli --server.
 type FaceX struct {
+	result    [OutputSize]float32
+	poolDone  chan error
 	inputBuf  []byte
 	outputBuf [OutputBytes]byte
 	cmd       *exec.Cmd
@@ -55,6 +58,7 @@ type FaceX struct {
 	stdout    io.ReadCloser
 	mu        sync.Mutex
 	closed    bool
+	broken    error
 }
 
 // defaultExe returns the right binary name for the current OS.
@@ -98,6 +102,7 @@ func New(cfg Config) (*FaceX, error) {
 	if err != nil {
 		return nil, err
 	}
+	tuneInputPipe(stdin)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		_ = stdin.Close()
@@ -115,6 +120,21 @@ func New(cfg Config) (*FaceX, error) {
 // Embed runs a single forward pass. input must be exactly 3*112*112 floats
 // in HWC order, range [-1, 1]. Returns 512 raw EdgeFace XS components. Use CosSim for cosine scoring.
 func (fx *FaceX) Embed(input []float32) ([]float32, error) {
+	return fx.embed(input, nil)
+}
+
+// EmbedInto writes into caller owned storage. Reuse dst across sequential calls.
+func (fx *FaceX) EmbedInto(input, dst []float32) error {
+	if len(dst) != OutputSize {
+		return fmt.Errorf("facex: expected %d output floats", OutputSize)
+	}
+	_, err := fx.embed(input, dst)
+	return err
+}
+
+var errInvalidInput = errors.New("facex: nonfinite input")
+
+func (fx *FaceX) embed(input, dst []float32) ([]float32, error) {
 	if len(input) != InputSize {
 		return nil, fmt.Errorf("input length %d != expected %d", len(input), InputSize)
 	}
@@ -123,22 +143,64 @@ func (fx *FaceX) Embed(input []float32) ([]float32, error) {
 	if fx.closed {
 		return nil, fmt.Errorf("facex: subprocess already closed")
 	}
+	if fx.broken != nil {
+		return nil, fx.broken
+	}
+	if err := fx.pack(input); err != nil {
+		return nil, err
+	}
+	if err := fx.exchange(); err != nil {
+		fx.broken = err
+		return nil, err
+	}
+	return fx.publish(dst), nil
+}
+
+// The caller holds the mutex or exclusively owns a pool slot. Only worker
+// buffers cross the asynchronous boundary, so cancellation releases both
+// caller slices immediately.
+func (fx *FaceX) pack(input []float32) error {
 	buf := fx.inputBuf
 	for i, v := range input {
-		binary.LittleEndian.PutUint32(buf[i*4:], math.Float32bits(v))
+		bits := math.Float32bits(v)
+		// An all-ones float32 exponent denotes infinity or NaN.
+		if bits&0x7f800000 == 0x7f800000 {
+			return fmt.Errorf("%w at component %d", errInvalidInput, i)
+		}
+		binary.LittleEndian.PutUint32(buf[i*4:], bits)
 	}
-	if _, err := fx.stdin.Write(buf); err != nil {
-		return nil, fmt.Errorf("stdin write: %w", err)
+	return nil
+}
+
+func (fx *FaceX) exchange() error {
+	buf := fx.inputBuf
+	n, err := fx.stdin.Write(buf)
+	if err == nil && n != len(buf) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		return fmt.Errorf("stdin write: %w", err)
 	}
 	outBuf := fx.outputBuf[:]
 	if _, err := io.ReadFull(fx.stdout, outBuf); err != nil {
-		return nil, fmt.Errorf("stdout read: %w", err)
+		return fmt.Errorf("stdout read: %w", err)
 	}
-	out := make([]float32, OutputSize)
-	for i := range out {
-		out[i] = math.Float32frombits(binary.LittleEndian.Uint32(outBuf[i*4:]))
+	for i := range fx.result {
+		bits := binary.LittleEndian.Uint32(outBuf[i*4:])
+		if bits&0x7f800000 == 0x7f800000 {
+			return fmt.Errorf("facex: nonfinite output at component %d", i)
+		}
+		fx.result[i] = math.Float32frombits(bits)
 	}
-	return out, nil
+	return nil
+}
+
+func (fx *FaceX) publish(dst []float32) []float32 {
+	if dst == nil {
+		dst = make([]float32, OutputSize)
+	}
+	copy(dst, fx.result[:])
+	return dst
 }
 
 // CosSim returns cosine similarity, zero for a zero vector, and NaN for mismatched lengths.

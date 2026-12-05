@@ -1,8 +1,10 @@
 package facex
 
 import (
+	"errors"
 	"strings"
 	"testing"
+	"testing/iotest"
 )
 
 func TestVisitCompareMixedChanges(t *testing.T) {
@@ -36,5 +38,29 @@ func TestVisitCompareFailsClosed(t *testing.T) {
 		if _, e := CompareVisitLogs(strings.NewReader(r), strings.NewReader(policy), strings.NewReader(policy)); e == nil {
 			t.Fatal(r)
 		}
+	}
+}
+
+func TestVisitCSVExports(t *testing.T) {
+	roster := "\ufeff\"visit_id\",expected_id\r\nb,unknown\r\na,2\r\n"
+	policy := "visit_id,decision\nb,reject\na,2\n"
+	compare := func(before string) (VisitComparison, error) {
+		return CompareVisitLogs(strings.NewReader(roster), strings.NewReader(before), strings.NewReader(policy))
+	}
+	if got, err := compare(policy); err != nil || got.Visits != 2 {
+		t.Fatal(got, err)
+	}
+	for data, want := range map[string]string{
+		"visit_id,decision\n":          "before missing 2 visits, first \"a\"",
+		"visit_id,decision\n\na,bad\n": "before line 3 column 3",
+		policy + "extra,1\n":           "before line 4: visit \"extra\" outside",
+	} {
+		if got, err := compare(data); err == nil || !strings.Contains(err.Error(), want) || got.Visits != 0 {
+			t.Fatal(got, err)
+		}
+	}
+	failure := errors.New("read failed")
+	if _, err := CompareVisitLogs(iotest.ErrReader(failure), nil, nil); !errors.Is(err, failure) {
+		t.Fatal(err)
 	}
 }

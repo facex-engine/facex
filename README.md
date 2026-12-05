@@ -77,7 +77,13 @@ docker run --rm -p 127.0.0.1:8080:8080 \
 
 In C, call `facex_init(embed_path, detector_path, NULL)` for plain weights. An embedding-only process can pass `NULL` for the detector. `facex_embed` takes an aligned 112 × 112 RGB face in HWC order, scaled to `[-1,1]`, and writes **512 raw float32 components**. Use `facex_similarity` for cosine scoring. Separate handles can run concurrently. Join all calls before freeing a handle. [C API](include/facex.h)
 
-In Go, supply the CLI and weights paths in `facex.Config`. `NewEmbedPool(config, workers, maxWaiting)` runs one persistent engine per worker. Size the worker count against the CPU and memory available to the application. [Go binding](go/facex/facex.go) · [Concurrent requests](go/facex/pool.go)
+In Go, supply the CLI and weights paths in `facex.Config`. `NewEmbedPool(config, workers, maxWaiting)` runs one persistent engine per worker. Size the worker count against the CPU and memory available to the application. Use `EmbedInto(input, dst)` or `pool.EmbedInto(ctx, input, dst)` to reuse a slice of exactly `facex.OutputSize` floats. Give each concurrent call its own destination. `pool.Load()` reports the number of admitted requests and the combined running and waiting limit.
+
+If callers frequently cancel active requests, try `facex.NewEmbedPoolWithDrain(config, workers, maxWaiting, 8*time.Millisecond)`. The duration is an example. Measure it on your hardware. The caller can reuse both slices as soon as the call returns. The pool briefly keeps the slot and its admission permit while it discards the pending reply. A full valid reply allows reuse of the process. A broken stream, an expired drain timer or pool shutdown stops it. A stalled worker can therefore delay the next request by the drain interval, and a pool with no spare capacity can return `ErrPoolBusy`. Cancellation while waiting for a slot leaves the workers alone. The original constructor uses zero drain time.
+
+From `go/facex`, run `go run ./cmd/visitcompare -roster visits.csv -before old.csv -after - -compact < new.csv` to compare two decision logs. One input may come from standard input. Omit `-compact` for indented JSON.
+
+[Go binding](go/facex/facex.go) · [Concurrent requests](go/facex/pool.go)
 
 On a Linux CI runner, eight live native EdgeFace handles, each warmed with one embedding, increased anonymous RSS by a median of **76.6 MiB**, down from **117.9 MiB** at commit `5f10ce0` (three runs per revision). All 135 fixture-crop embeddings matched the previous revision byte for byte within each of the two build modes. These measurements cover model memory and numerical compatibility. [Comparison run](https://github.com/facex-engine/facex/actions/runs/46050152862)
 
