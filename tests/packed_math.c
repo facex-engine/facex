@@ -1,5 +1,7 @@
 /* Check the public packer and its consumers against direct products.
  * Non-multiple panel widths and short row tiles exercise both tails. */
+#include "../src/edgeface_packed.h"
+#include <string.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -85,7 +87,44 @@ static int check_depthwise(int channels, int kernel, int with_bias) {
     return 0;
 }
 
+#ifdef __AVX512VNNI__
+/* Compare the fused dot product to the original two step implementation.
+ * Odd inner dimensions exercise padding and short final output panels. */
+static int check_projection(void) {
+    enum { M = 17, K = 23, N = 65, stride = 24 };
+    float input[M*K], scales[N], expected[M*N], actual[M*N+1];
+    int8_t rows[N*K], bytes[M*stride];
+    int32_t sums[72], accum[M*N];
+    QuantScratch scratch = {bytes, accum};
+    for (int i = 0; i < M*K; i++) input[i] = (i*17 % 127 - 63) / 13.0f;
+    for (int i = 0; i < N*K; i++) rows[i] = (int8_t)(i*79 % 256 - 128);
+    for (int i = 0; i < N; i++) scales[i] = (i + 1) / 157.0f;
+    for (int n = 1; n <= N; n++) {
+        PackedMM q = {.w_scales = scales};
+        void* packed = malloc(packed_weights_size_4x8c8(K, n));
+        if (!packed || pack_projection_vnni(&q, rows, K, n)) return 1;
+        pack_weights_4x8c8(rows, NULL, K, n, packed, sums);
+        for (int m = 1; m <= M; m++) {
+            actual[m*n] = 12345.0f;
+            matmul_dynamic_int8(input, m, K, n, packed, sums, scales, expected, &scratch);
+            matmul_projection_vnni(input, actual, m, K, n, &q, &scratch);
+            if (actual[m*n] != 12345.0f || memcmp(expected, actual, m*n*sizeof(float))) {
+                fprintf(stderr, "Projection mismatch for %d by %d\n", m, n);
+                return 1;
+            }
+        }
+        free(packed);
+        free(q.packed);
+        free(q.col_sums);
+    }
+    return 0;
+}
+#endif
+
 int main(void) {
+#ifdef __AVX512VNNI__
+    if (check_projection()) return 1;
+#endif
     if (check_int8()) return 1;
     for (int bias = 0; bias <= 1; bias++) {
         if (check_depthwise(32, 3, bias) || check_depthwise(64, 5, bias) ||

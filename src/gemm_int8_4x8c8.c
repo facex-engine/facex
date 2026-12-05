@@ -40,7 +40,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#ifdef __AVX2__
 #include <immintrin.h>
+#endif
 
 /* ============ Weight packing ============ */
 
@@ -205,9 +207,8 @@ static void gemm_4x8c8_ukernel(
     if (mr > 1) _mm256_storeu_si256((__m256i*)(c + c_stride), vout1);
     if (mr > 2) _mm256_storeu_si256((__m256i*)(c + 2 * c_stride), vout2);
     if (mr > 3) _mm256_storeu_si256((__m256i*)(c + 3 * c_stride), vout3);
-    } return;
-#endif
-
+    }
+#elif defined(__AVX2__)
     /* AVX2: saturation-free s8×s8 via cvtepi8_epi16 + vpmaddwd.
      *
      * Old approach (vpmaddubsw) saturates at s16 when u8*s8 pair > 32767.
@@ -279,6 +280,20 @@ static void gemm_4x8c8_ukernel(
         _mm256_storeu_si256((__m256i*)(c + r * c_stride), result);
     }
     } /* end AVX2 scope */
+#else
+    /* The same packed tiles also work on targets without x86 intrinsics. */
+    (void)col_sums_8;
+    for (int r = 0; r < mr; r++) {
+        int32_t sums[8] = {0};
+        for (int k = 0; k < K; k += 8) {
+            const int8_t* tile = w + (size_t)k * 8;
+            for (int n = 0; n < 8; n++)
+                for (int j = 0; j < 8; j++)
+                    sums[n] += a[r * a_stride + k + j] * tile[n * 8 + j];
+        }
+        memcpy(c + r * c_stride, sums, sizeof(sums));
+    }
+#endif
 }
 
 /* ============ Full GEMM with blocking ============ */

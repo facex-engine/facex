@@ -38,7 +38,7 @@ typedef struct {
 
 /*
  * Initialize engine with both detector and embedder weights.
- *   embed_weights:  path to embedding model weights (.bin)
+ *   embed_weights:  path to XS weights (EFXS, or EFQ1 in the default build)
  *   detect_weights: path to detector weights (.bin), or NULL to skip detection
  *   license_key:    NULL for plain weights, or key for AES-256 encrypted
  *   Returns: engine handle, or NULL on error

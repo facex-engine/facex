@@ -253,15 +253,9 @@ void softmax_fp32(float* x, int N, int C) {
  * W is pre-packed in c8 format. A is quantized per-tensor at runtime. */
 #include "edgeface_packed.h"
 #ifndef FACEX_FP32_ONLY
-void matmul_dynamic_int8(const float* A_fp32, int M, int K, int N,
-                         const void* W_packed, const int32_t* col_sums,
-                         const float* w_scales, float* C_fp32, QuantScratch* scratch)
-{
+static float quantize_input(const float* A_fp32, int M, int K, int8_t* A_int8) {
     int K_padded = (K + 7) & ~7;
     int n_elem = M * K;
-
-    int8_t* A_int8 = scratch->input;
-    int32_t* C_int32 = scratch->output;
 
     /* Dynamic per-tensor quantization: find max|A| then quantize.
      * AVX-512: scan 16 floats per iteration. */
@@ -373,6 +367,92 @@ void matmul_dynamic_int8(const float* A_fp32, int M, int K, int N,
     }
 #endif
 
+    return a_scale;
+}
+
+#ifdef __AVX512VNNI__
+/* One dot product lane per output channel. Each 64 byte panel step
+ * contains four consecutive weights for each of sixteen channels. */
+int pack_projection_vnni(PackedMM* q, const int8_t* rows, int K, int N) {
+    const int stride = (K + 7) & ~7;
+    const int width = (N + 15) & ~15;
+    int8_t* packed = calloc((size_t)width, stride);
+    q->packed = packed;
+    q->col_sums = calloc(width, sizeof(int32_t));
+    if (!packed || !q->col_sums) return -1;
+    for (int n = 0; n < N; n++) {
+        int32_t sum = 0;
+        int8_t* lane = packed + (size_t)(n / 16) * stride * 16 + (n % 16) * 4;
+        for (int k = 0; k < K; k++) {
+            int8_t v = rows[n * K + k];
+            lane[(k / 4) * 64 + k % 4] = v;
+            sum += v;
+        }
+        q->col_sums[n] = -128 * sum;
+    }
+    return 0;
+}
+
+static inline void vnni_rows(const uint8_t* a, float* out, int rows, int stride,
+                             int N, const PackedMM* q, float scale) {
+    for (int n = 0; n < N; n += 16) {
+        const int8_t* panel = (const int8_t*)q->packed + (size_t)n * stride;
+        __m512i offset = _mm512_loadu_si512(q->col_sums + n);
+        __m512i acc[9];
+        for (int r = 0; r < rows; r++) acc[r] = offset;
+        for (int k = 0; k < stride; k += 4) {
+            __m512i w = _mm512_loadu_si512(panel + k * 16);
+            for (int r = 0; r < rows; r++) {
+                int32_t word;
+                memcpy(&word, a + r * stride + k, sizeof(word));
+                acc[r] = _mm512_dpbusd_epi32(acc[r], _mm512_set1_epi32(word), w);
+            }
+        }
+        __mmask16 mask = N - n >= 16 ? 0xffff : (1u << (N - n)) - 1;
+        __m512 ws = _mm512_maskz_loadu_ps(mask, q->w_scales + n);
+        for (int r = 0; r < rows; r++) {
+            __m512 v = _mm512_cvtepi32_ps(acc[r]);
+            v = _mm512_mul_ps(v, _mm512_set1_ps(scale));
+            _mm512_mask_storeu_ps(out + r * N + n, mask, _mm512_mul_ps(v, ws));
+        }
+    }
+}
+
+void matmul_projection_vnni(const float* input, float* out, int M, int K, int N,
+                            const PackedMM* q, QuantScratch* scratch) {
+    const int stride = (K + 7) & ~7;
+    float scale = quantize_input(input, M, K, scratch->input);
+    /* VNNI multiplies unsigned activations by signed weights. Shift once
+     * per input and start each accumulator with the exact correction. */
+    uint8_t* a = (uint8_t*)scratch->input;
+    for (size_t i = 0; i < (size_t)M * stride; i++) a[i] ^= 128;
+    /* The final XS stage has nine positions. Read each panel only once. */
+    if (M == 9) {
+        vnni_rows(a, out, 9, stride, N, q, scale);
+        return;
+    }
+    int m = 0;
+    for (; m + 8 <= M; m += 8)
+        vnni_rows(a + m * stride, out + m * N, 8, stride, N, q, scale);
+    if (m + 4 <= M) {
+        vnni_rows(a + m * stride, out + m * N, 4, stride, N, q, scale);
+        m += 4;
+    }
+    for (; m < M; m++)
+        vnni_rows(a + m * stride, out + m * N, 1, stride, N, q, scale);
+}
+#endif
+
+void matmul_dynamic_int8(const float* A_fp32, int M, int K, int N,
+                         const void* W_packed, const int32_t* col_sums,
+                         const float* w_scales, float* C_fp32, QuantScratch* scratch)
+{
+    int K_padded = (K + 7) & ~7;
+
+    int8_t* A_int8 = scratch->input;
+    int32_t* C_int32 = scratch->output;
+
+    float a_scale = quantize_input(A_fp32, M, K, A_int8);
     /* 3. INT8 GEMM */
     extern void int8_gemm_4x8c8(const int8_t*, int, int, int,
                                   const void*, int32_t*, const int32_t*);
@@ -627,7 +707,7 @@ static void _pgemm_worker(void* ctx_, int start, int end) {
 static inline void packed_rows_avx512(const float* a, const float* packed,
                                       float* out, int rows, int kdim, int cols) {
     int n = 0;
-    for (; n + 32 <= cols; n += 32) {
+    for (; n + 16 < cols; n += 32) {
         const float* left = packed + (size_t)n * kdim;
         const float* right = left + (size_t)16 * kdim;
         __m512 lo[8] = {0}, hi[8] = {0};
@@ -640,9 +720,11 @@ static inline void packed_rows_avx512(const float* a, const float* packed,
                 hi[r] = _mm512_fmadd_ps(x, b1, hi[r]);
             }
         }
+        int remaining = cols - n - 16;
+        __mmask16 mask = remaining >= 16 ? 0xffff : (1u << remaining) - 1;
         for (int r = 0; r < rows; r++) {
             _mm512_storeu_ps(out + r * cols + n, lo[r]);
-            _mm512_storeu_ps(out + r * cols + n + 16, hi[r]);
+            _mm512_mask_storeu_ps(out + r * cols + n + 16, mask, hi[r]);
         }
     }
     for (; n < cols; n += 16) {

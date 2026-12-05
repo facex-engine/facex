@@ -1,9 +1,5 @@
-/*
- * threadpool_stub.c — Single-threaded stub for WASM build.
- * All work runs sequentially on the main thread.
- */
-
-typedef void (*tp_task_fn)(void* ctx, int start, int end);
+/* Serial implementation for builds without the native worker pool. */
+#include "threadpool.h"
 
 void tp_init(int n_threads) {
     (void)n_threads;
@@ -18,4 +14,8 @@ void tp_parallel_for(tp_task_fn fn, void* ctx, int total, int grain) {
     }
 }
 
-void tp_shutdown(void) {}
+void tp_destroy(void) {}
+
+int tp_num_threads(void) { return 1; }
+
+void tp_shutdown(void) { tp_destroy(); }
