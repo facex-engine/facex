@@ -129,6 +129,19 @@ func TestIdentityGalleryScale(t *testing.T) {
 		want[i] = referenceID(rows, ids, q, .65, .05)
 	}
 	rows, ids = nil, nil
+	packed, err := g.WithPackedSearch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := packed.IdentifyBatch(ctx, queries, .65, .05, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range want {
+		if got[i] != id {
+			t.Fatalf("packed query %d got %d want %d", i, got[i], id)
+		}
+	}
 	var timings [2][]time.Duration
 	fallback := 0
 	for pass := 0; pass < 4; pass++ {

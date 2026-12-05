@@ -16,6 +16,7 @@ const (
 // IdentityGallery is a fixed snapshot of enrollment embeddings, grouped by person.
 // Once constructed, it supports concurrent calls to Identify and Screen.
 type IdentityGallery struct {
+	packed []packedRow
 	people []identityGroup
 }
 
@@ -241,6 +242,9 @@ func (g *IdentityGallery) Identify(query []float32, minScore, minMargin float64)
 }
 
 func (g *IdentityGallery) identify(ctx context.Context, query []float32, norm, minScore, minMargin float64) int64 {
+	if g.packed != nil {
+		return g.identifyPacked(ctx, query, norm, minScore, minMargin)
+	}
 	id, resolved, lower := g.screen(ctx, query, norm, minScore, minMargin)
 	if resolved {
 		return id
