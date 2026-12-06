@@ -51,6 +51,13 @@ async () => {
     });
   }
   try {
+    let initFailed = false;
+    try {
+      await send({type: 'init', ...urls, detWeightsUrl: '/missing-det.bin'});
+    } catch (error) {
+      initFailed = error.message.includes('status 404');
+    }
+    check(initFailed, 'Worker reports missing weights');
     check((await send({type: 'init', ...urls})).type === 'ready', 'Worker load');
     const reply = await send({type: 'detect', pixels: raw, W: 160, H: 160});
     check(reply.faces.length === 1 && reply.faces[0].score === faces[0].score, 'Worker detection');
@@ -59,5 +66,6 @@ async () => {
   } finally {
     worker.terminate();
   }
-  return {faces: faces.length, confidence: faces[0].score, dimensions: embeddings[0].length};
+  return {faces: faces.length, confidence: faces[0].score,
+    dimensions: embeddings[0].length, workerRecovered: true};
 }
