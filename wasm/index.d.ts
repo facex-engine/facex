@@ -14,7 +14,7 @@ export interface FaceXOptions {
   detSize?: number;
   /** Directory containing detect.wasm and facex.wasm. */
   wasmBaseUrl?: string;
-  /** Cosine similarity threshold for a positive match (default: 0.3) */
+  /** Finite cosine threshold in [-1, 1] (default: 0.3). A match requires a higher score. */
   threshold?: number;
   /** URL to detector weights file (default: 'yunet_fp32.bin') */
   detWeightsUrl?: string;
