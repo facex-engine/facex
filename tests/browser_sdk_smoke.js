@@ -3,6 +3,19 @@ async () => {
     if (!condition) throw new Error(message);
   }
   check(checkWasmSimd(), 'SIMD support');
+  check(new FaceXSDK().threshold === 0.3, 'Default verification threshold');
+  for (const threshold of [-1, 0, 1]) {
+    check(new FaceXSDK({threshold}).threshold === threshold, 'Preserve threshold ' + threshold);
+  }
+  for (const threshold of [NaN, Infinity, -Infinity, -1 - Number.EPSILON, 1 + Number.EPSILON, '0.3', false, null]) {
+    let rejected = false;
+    try {
+      new FaceXSDK({threshold});
+    } catch (error) {
+      rejected = error instanceof RangeError && error.message.includes('threshold');
+    }
+    check(rejected, 'Reject invalid threshold ' + threshold);
+  }
   const urls = {detWeightsUrl: '/det.bin', embWeightsUrl: '/emb.bin', wasmBaseUrl: '/wasm'};
   const sdk = new FaceXSDK(urls);
   const loading = sdk.load();

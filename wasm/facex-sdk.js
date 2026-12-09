@@ -87,7 +87,11 @@ class FaceXSDK {
     if (!Number.isSafeInteger(this.detSize) || this.detSize < 32 || this.detSize % 32) {
       throw new RangeError('detSize must be a positive multiple of 32');
     }
-    this.threshold = options.threshold ?? 0.3;
+    const {threshold = 0.3} = options;
+    if (!Number.isFinite(threshold) || threshold < -1 || threshold > 1) {
+      throw new RangeError('threshold must be a finite number between -1 and 1 inclusive');
+    }
+    this.threshold = threshold;
     this.detWeightsUrl = options.detWeightsUrl;
     this.embWeightsUrl = options.embWeightsUrl;
     this.wasmBaseUrl = options.wasmBaseUrl;
