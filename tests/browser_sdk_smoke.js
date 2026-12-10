@@ -56,6 +56,39 @@ async () => {
     check(reply.faces.length === 1 && reply.faces[0].score === faces[0].score, 'Worker detection');
     const {emb} = await send({type: 'embed', pixels: new Float32Array(112 * 112 * 3)});
     check(emb.length === 512 && emb.some(x => x !== 0), 'Worker embedding');
+    check(!('requestId' in reply), 'Legacy replies omit requestId');
+    const ready = await send({type: 'init', ...urls, requestId: 'load'});
+    check(ready.type === 'ready' && ready.requestId === 'load', 'Tagged ready reply');
+
+    // Keep both embedding requests outstanding and match replies independently of order.
+    const replies = await new Promise((resolve, reject) => {
+      const pending = new Set([0, 'short']);
+      const results = new Map();
+      const timer = setTimeout(() => reject(new Error('Missing worker reply')), 20000);
+      worker.onerror = e => { clearTimeout(timer); reject(new Error(e.message)); };
+      worker.onmessage = ({data}) => {
+        if (!pending.delete(data.requestId)) {
+          clearTimeout(timer);
+          reject(new Error('Unexpected worker requestId'));
+          return;
+        }
+        results.set(data.requestId, data);
+        if (!pending.size) {
+          clearTimeout(timer);
+          resolve(results);
+        }
+      };
+      worker.postMessage({type: 'embed', requestId: 0, pixels: new Float32Array(112 * 112 * 3)});
+      worker.postMessage({type: 'embed', requestId: 'short', pixels: new Float32Array(1)});
+    });
+    const valid = replies.get(0), invalid = replies.get('short');
+    check(valid.type === 'embed' && valid.emb instanceof Float32Array &&
+      valid.emb.length === emb.length && valid.emb.every((x, i) => x === emb[i]), 'Tagged embedding');
+    check(invalid.type === 'error' && invalid.message, 'Tagged input error');
+    const pipeline = await send({type: 'pipeline', requestId: 'frame', detPixels: raw,
+      detW: 160, detH: 160, embPixels: new Float32Array(112 * 112 * 3)});
+    check(pipeline.requestId === 'frame' && pipeline.faces.length === 1 &&
+      pipeline.emb.length === 512, 'Tagged pipeline after input error');
   } finally {
     worker.terminate();
   }
