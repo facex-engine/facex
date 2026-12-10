@@ -66,6 +66,10 @@ Append `liveness.js` to use the optional motion heuristic. Five detector landmar
 
 The worker accepts `init` with optional absolute weight URLs, `detect` with interleaved RGB bytes or normalized HWC float32, and `embed` with 112 × 112 normalized HWC float32. Wait for `ready`. Error replies contain a `message`. [Worker protocol](worker.js) · [TypeScript declarations](index.d.ts)
 
+When several requests are outstanding, give each one a distinct string or numeric `requestId`.
+The worker echoes it on `ready`, `detect`, `embed`, `pipeline` and error replies.
+Match replies by ID instead of arrival order. Omitting the ID preserves the original reply shape.
+
 ## Rebuild the detector
 
 From the repository root, run `make wasm-detector` with Emscripten installed. The distributed detector is compiled from the native YuNet source. The SDK uses the module factory `DetectModule`, copies byte RGB into the detector and copies float RGB into the embedder. [Detector source](../src/detect.c) · [Model hashes and licensing](../README.md#licensing-and-provenance)

@@ -22,12 +22,16 @@ function embed(pixels) { return facexEmbedPixels(engines, pixels); }
 
 onmessage = async function(e) {
   const msg = e.data;
+  function reply(result, transfer = []) {
+    if (msg?.requestId !== undefined) result.requestId = msg.requestId;
+    postMessage(result, transfer);
+  }
   try {
     if (msg.type === 'init') {
       loading ??= loadFaceXEngines(msg).then(result => { engines = result; })
         .catch(error => { loading = null; throw error; });
       await loading;
-      postMessage({type: 'ready'});
+      reply({type: 'ready'});
       return;
     }
     if (!loading) throw new Error('Initialize the worker first');
@@ -35,11 +39,11 @@ onmessage = async function(e) {
     switch (msg.type) {
     case 'detect':
       const faces = detect(msg.pixels, msg.W, msg.H);
-      postMessage({ type: 'detect', faces });
+      reply({ type: 'detect', faces });
       break;
     case 'embed':
       const emb = embed(msg.pixels);
-      postMessage({ type: 'embed', emb }, [emb.buffer]);
+      reply({ type: 'embed', emb }, [emb.buffer]);
       break;
     case 'pipeline': {
       const t0 = performance.now();
@@ -51,11 +55,11 @@ onmessage = async function(e) {
         emb = embed(msg.embPixels);
         embMs = performance.now() - t1;
       }
-      postMessage({ type: 'pipeline', faces: f, emb, detMs, embMs }, emb ? [emb.buffer] : []);
+      reply({ type: 'pipeline', faces: f, emb, detMs, embMs }, emb ? [emb.buffer] : []);
       break;
     }
     }
   } catch (error) {
-    postMessage({type: 'error', message: error.message});
+    reply({type: 'error', message: error.message});
   }
 };
