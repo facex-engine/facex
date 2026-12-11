@@ -141,7 +141,8 @@ func (fx *FaceX) Embed(input []float32) ([]float32, error) {
 	return out, nil
 }
 
-// CosSim returns cosine similarity, zero for a zero vector, and NaN for mismatched lengths.
+// CosSim returns cosine similarity in [-1, 1] for finite inputs of equal length.
+// A zero vector gives zero. Mismatched lengths give NaN.
 func CosSim(a, b []float32) float32 {
 	if len(a) != len(b) {
 		return float32(math.NaN())
@@ -155,7 +156,9 @@ func CosSim(a, b []float32) float32 {
 	if na == 0 || nb == 0 {
 		return 0
 	}
-	return float32(dot / (math.Sqrt(na) * math.Sqrt(nb)))
+	// On very long slices, accumulated rounding error can survive the float32 conversion.
+	score := dot / (math.Sqrt(na) * math.Sqrt(nb))
+	return float32(max(-1., min(1., score)))
 }
 
 // Close terminates the subprocess and releases resources.
