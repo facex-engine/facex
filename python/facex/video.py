@@ -87,6 +87,9 @@ class VideoEmbeddings:
         for box in boxes:
             if len(box) != 4 or not all(map(math.isfinite, box)) or box[2] <= box[0] or box[3] <= box[1]:
                 raise ValueError("Invalid track box")
+        for face in tracks:
+            if not 0 <= face["score"] <= 1:
+                raise ValueError("Track score must be between 0 and 1")
         ambiguity = _ambiguous_tracks(boxes, tracks)
         next_tracks, results = {}, []
         for key, face, box, ambiguous in zip(ids, tracks, boxes, ambiguity):
