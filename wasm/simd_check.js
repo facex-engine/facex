@@ -32,7 +32,7 @@ function checkBrowserSupport() {
   else if (!checkWasmSimd())
     issues.push('WebAssembly SIMD not supported (Chrome 91+, Firefox 89+, Safari 16.4+ required)');
 
-  if (!globalThis.navigator?.mediaDevices?.getUserMedia)
+  if (typeof globalThis.navigator?.mediaDevices?.getUserMedia !== 'function')
     issues.push('Camera API not available (HTTPS required)');
 
   return issues;
