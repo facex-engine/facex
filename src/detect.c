@@ -181,22 +181,6 @@ static inline void dw_row(const float* inp_c, int Hi, int Wi, const float* wc,
             ox += 7;
             continue;
         }
-#elif defined(__aarch64__) && defined(__ARM_NEON)
-        if (oy > 0 && oy + 1 < Hi && ox > 0 && ox + 8 < Wi) {
-            float32x4_t lo = vdupq_n_f32(bc), hi = lo;
-            for (int ky = 0; ky < 3; ky++) {
-                const float *row = inp_c + (oy + ky - 1) * Wi + ox - 1;
-                for (int kx = 0; kx < 3; kx++) {
-                    float weight = wc[3*ky + kx];
-                    lo += vld1q_f32(row + kx) * weight;
-                    hi += vld1q_f32(row + kx + 4) * weight;
-                }
-            }
-            vst1q_f32(output + ox, lo);
-            vst1q_f32(output + ox + 4, hi);
-            ox += 7;
-            continue;
-        }
 #endif
         float sum = bc;
         int iy = oy - 1, ix = ox - 1;
