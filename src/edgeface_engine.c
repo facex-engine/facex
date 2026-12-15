@@ -910,15 +910,23 @@ static void edgeface_forward(const float* input_chw, /* [3, 112, 112] */
 }
 
 /* ============ Engine Init (used by both main and library API) ============ */
+/* ARM64 FP32 projections use the original row-major layout. The weights
+ * handle owns their backing file buffer until every projection is released. */
+#if defined(FACEX_FP32_ONLY) && defined(__aarch64__) && !defined(__AVX2__)
+#define FACEX_BORROW_ROW_MAJOR
+#endif
+
 static void release_weights(Weights* w) {
     for (int i = 0; w->fp && i < w->n_tensors; i++) {
         free(w->fp[i].quant.packed);
         free(w->fp[i].quant.w_scales);
         free(w->fp[i].quant.col_sums);
+#ifndef FACEX_BORROW_ROW_MAJOR
 #ifdef _WIN32
         _aligned_free(w->fp[i].data);
 #else
         free(w->fp[i].data);
+#endif
 #endif
     }
     free(w->scratch.input);
@@ -1020,6 +1028,10 @@ static int engine_init(const char* weights_path, Weights* weights, const char* l
             if (y > output_size) output_size = y;
             continue;
         }
+#endif
+#ifdef FACEX_BORROW_ROW_MAJOR
+        fp->data = weights->tensors[idx];
+        continue;
 #endif
         size_t bytes = (size_t)packed_b_fp32_size(K, N) * sizeof(float);
 #ifdef _WIN32
