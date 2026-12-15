@@ -119,7 +119,7 @@ int main(int argc, char **argv) {
             if (w == 160 && h == 160 && t == 1 && count < 1) return 1;
             compared += count;
         }
-        if ((i == 1 || (w == 640 && h == 480)) && compare_warm_frames(fresh, handle, rgb, w, h)) return 1;
+        if ((i == 1 || w == 320 || (w == 640 && h == 480)) && compare_warm_frames(fresh, handle, rgb, w, h)) return 1;
         reference_detect_free(fresh);
         free(rgb);
     }
