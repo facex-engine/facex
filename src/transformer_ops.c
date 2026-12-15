@@ -11,6 +11,10 @@
 #include <string.h>
 #include <math.h>
 
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
+
 #ifdef __AVX2__
 #include <immintrin.h>
 #ifdef __wasm_simd128__
@@ -510,6 +514,53 @@ void matmul_fp32(const float* A, const float* B, float* C,
             float sum = 0;
             for (int k = 0; k < K; k++) sum += a_row[k] * B[(size_t)k*N+n];
             c_row[n] = sum;
+        }
+    }
+#elif defined(__aarch64__) && defined(__ARM_NEON)
+    /* Each tile reuses a row of B across four input rows and writes C once.
+     * Accumulating in increasing K order preserves the FP32 reduction order. */
+    int m = 0;
+    for (; m + 4 <= M; m += 4) {
+        int n = 0;
+        for (; n + 16 <= N; n += 16) {
+            float32x4_t sums[4][4];
+            for (int row = 0; row < 4; row++)
+                for (int col = 0; col < 4; col++)
+                    sums[row][col] = vdupq_n_f32(0.0f);
+            for (int k = 0; k < K; k++) {
+                const float *weights = B + (size_t)k * N + n;
+                float32x4_t vectors[4];
+                for (int col = 0; col < 4; col++)
+                    vectors[col] = vld1q_f32(weights + 4 * col);
+                for (int row = 0; row < 4; row++) {
+                    const float a = A[(size_t)(m + row) * K + k];
+                    for (int col = 0; col < 4; col++)
+                        sums[row][col] = vfmaq_n_f32(sums[row][col], vectors[col], a);
+                }
+            }
+            for (int row = 0; row < 4; row++)
+                for (int col = 0; col < 4; col++)
+                    vst1q_f32(C + (size_t)(m + row) * N + n + 4 * col, sums[row][col]);
+        }
+        if (n < N) {
+            for (int row = m; row < m + 4; row++) {
+                float *out = C + (size_t)row * N;
+                memset(out + n, 0, (size_t)(N - n) * sizeof(float));
+                for (int k = 0; k < K; k++) {
+                    const float a = A[(size_t)row * K + k];
+                    for (int col = n; col < N; col++)
+                        out[col] += a * B[(size_t)k * N + col];
+                }
+            }
+        }
+    }
+    for (; m < M; m++) {
+        float *out = C + (size_t)m * N;
+        memset(out, 0, (size_t)N * sizeof(float));
+        for (int k = 0; k < K; k++) {
+            const float a = A[(size_t)m * K + k];
+            for (int n = 0; n < N; n++)
+                out[n] += a * B[(size_t)k * N + n];
         }
     }
 #else

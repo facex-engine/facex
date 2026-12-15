@@ -378,12 +378,10 @@ int detect_run_threshold(Detect* det, const uint8_t* rgb_hwc, int width, int hei
     if (W > INT_MAX / 16 / H) return -1;
     int h2=H/2, w2=W/2, h4=h2/2, w4=w2/2, h8=h4/2, w8=w4/2, h16=h8/2, w16=w8/2, h32=h16/2, w32=w16/2;
 
-    /* Workspace layout: dedicated buffers */
-    /* Peaks: stem 16 channels at stride two, backbone 64 at stride four. */
+    /* The stem and stride-four blocks are the high-water mark. Each needs
+     * two feature planes. The RGB input dies before the second plane is used. */
     size_t feature_slots = (size_t)16*h2*w2;
-    size_t object_slots = (size_t)h8*w8;
-    uint64_t needed = (uint64_t)3*H*W + 2 * (uint64_t)feature_slots + object_slots
-                  + (size_t)80*h8*w8 + (size_t)64*h16*w16 + (size_t)64*h32*w32;
+    uint64_t needed = 2 * (uint64_t)feature_slots;
     if (needed > SIZE_MAX / sizeof(float)) return -1;
     if (needed > det->work_size) {
         float *work = realloc(det->work, needed * sizeof(float));
@@ -391,15 +389,9 @@ int detect_run_threshold(Detect* det, const uint8_t* rgb_hwc, int width, int hei
         det->work = work;
         det->work_size = needed;
     }
-    float* wp = det->work;
-    float* inp  = wp; wp += 3*H*W;
-    float* a    = wp; wp += feature_slots;
-    float* b    = wp; wp += feature_slots;
-    float* c    = wp; wp += object_slots;
-    float* f8   = wp; wp += 64*h8*w8;    /* saved stride-8 */
-    float* f16  = wp; wp += 64*h16*w16;  /* saved stride-16 */
-    float* f32_ = wp; wp += 64*h32*w32;  /* saved stride-32 */
-    float* hd   = wp; wp += 16*h8*w8;    /* head scratch */
+    float* a = det->work;
+    float* b = a + feature_slots;
+    float* inp = b;
 
     /* uint8 HWC → float32 CHW [0..255] */
     if (W != width || H != height) memset(inp, 0, (size_t)3*H*W*sizeof(*inp));
@@ -439,6 +431,21 @@ int detect_run_threshold(Detect* det, const uint8_t* rgb_hwc, int width, int hei
     conv_dw(a, 64, h4, w4, T(10), T(11), 3, 1, 1, b);
     relu_(b, 64*h4*w4);
     maxpool2x2(b, 64, h4, w4, a); /* → [64, h8, w8] */
+
+    /* From stride eight onward, only the first quarter of either plane is
+     * needed for convolution. Keep the pyramid and head buffers in the tail. */
+    float* wp = b + (size_t)64*h8*w8;
+    float* c    = wp; wp += h8*w8;
+    float* f8   = wp; wp += 64*h8*w8;
+    float* f16  = wp; wp += 64*h16*w16;
+    float* f32_ = wp; wp += 64*h32*w32;
+    float* hd   = wp; wp += 16*h8*w8;
+    /* Each padded 32 by 32 tile uses 2640 of its 4096 floats so far and
+     * contributes 16 + 4 + 1 anchors across the three detector levels. */
+    _Static_assert(21 * sizeof(DetectFace) <= (4096 - 2640) * sizeof(float),
+                   "Detection candidates must fit in the feature plane");
+    _Static_assert(_Alignof(DetectFace) <= _Alignof(float), "Detection candidate alignment");
+    DetectFace* candidates = (DetectFace*)wp;
 
     /* model3: PW+DW+ReLU+PW+DW+ReLU */
     conv1x1(a, 64, h8*w8, T(43), T(42), 64, b);
@@ -496,10 +503,6 @@ int detect_run_threshold(Detect* det, const uint8_t* rgb_hwc, int width, int hei
     memcpy(f8, a, 64*h8*w8*sizeof(float));
 
     /* === HEADS + DECODE === */
-    size_t anchors = (size_t)h8*w8 + (size_t)h16*w16 + (size_t)h32*w32;
-    if (anchors == 0) return 0;
-    DetectFace *candidates = malloc(anchors * sizeof(*candidates));
-    if (!candidates) return -1;
     int nf = 0;
     struct { float* feat; int fh, fw, stride; } levels[3] = {
         {f8, h8, w8, 8}, {f16, h16, w16, 16}, {f32_, h32, w32, 32}
@@ -617,7 +620,6 @@ int detect_run_threshold(Detect* det, const uint8_t* rgb_hwc, int width, int hei
 
     if (nf > max_faces) nf = max_faces;
     memcpy(out, candidates, (size_t)nf * sizeof(*out));
-    free(candidates);
     return nf;
 }
 
