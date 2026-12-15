@@ -68,11 +68,15 @@ function facexEmbedPixels(engines, pixels) {
   if (!(pixels instanceof Float32Array) || pixels.length !== 112 * 112 * 3) {
     throw new TypeError('Expected a normalized 112 by 112 RGB face');
   }
+  return facexRunEmbedding(engines, (heap, offset) => heap.set(pixels, offset));
+}
+
+function facexRunEmbedding(engines, writeInput) {
   const {fx, embedder} = engines;
-  const input = fx._malloc(pixels.byteLength), output = fx._malloc(512 * 4);
+  const input = fx._malloc(112 * 112 * 3 * 4), output = fx._malloc(512 * 4);
   try {
     if (!input || !output) throw new Error('Embedder allocation failed');
-    fx.HEAPF32.set(pixels, input / 4);
+    writeInput(fx.HEAPF32, input / 4);
     if (fx._facex_embed(embedder, input, output) !== 0) throw new Error('Embedding failed');
     return fx.HEAPF32.slice(output / 4, output / 4 + 512);
   } finally {
@@ -99,9 +103,7 @@ class FaceXSDK {
     this._detCanvas = document.createElement('canvas');
     this._detCanvas.width = this._detCanvas.height = this.detSize;
     this._detCtx = this._detCanvas.getContext('2d', {willReadFrequently: true});
-    this._crop = document.createElement('canvas');
-    this._crop.width = this._crop.height = 112;
-    this._cropCtx = this._crop.getContext('2d');
+    this._crop = this._sourceCtx.createImageData(112, 112);
   }
 
   get ready() { return !!this._engines; }
@@ -160,29 +162,32 @@ class FaceXSDK {
     if (!this.ready) throw new Error('Load the SDK before embedding');
     if (image.width !== 112 || image.height !== 112 || image.data.length !== 112 * 112 * 4)
       throw new RangeError('Expected aligned 112 by 112 RGBA ImageData');
-    const pixels = new Float32Array(112 * 112 * 3);
-    for (let i = 0, j = 0; i < image.data.length; i += 4) {
-      pixels[j++] = image.data[i] / 127.5 - 1;
-      pixels[j++] = image.data[i + 1] / 127.5 - 1;
-      pixels[j++] = image.data[i + 2] / 127.5 - 1;
-    }
-    return facexEmbedPixels(this._engines, pixels);
+    const rgba = image.data;
+    return facexRunEmbedding(this._engines, (heap, offset) => {
+      for (let i = 0; i < rgba.length; i += 4) {
+        heap[offset++] = rgba[i] / 127.5 - 1;
+        heap[offset++] = rgba[i + 1] / 127.5 - 1;
+        heap[offset++] = rgba[i + 2] / 127.5 - 1;
+      }
+    });
   }
 
   _frame() { return this._sourceCtx.getImageData(0, 0, this._source.width, this._source.height); }
 
   _align(frame, face, ctx) {
-    const align = facexCommonJS ? require('./align.js').alignFacePixels : alignFacePixels;
+    const sample = facexCommonJS ? require('./align.js').sampleFacePixels : sampleFacePixels;
     const points = [];
     for (let i = 0; i < face.kps.length; i += 2) points.push(face.kps.slice(i, i + 2));
-    return align(frame, points, ctx);
+    const image = sample(frame, points, this._crop);
+    if (ctx) ctx.putImageData(image, 0, 0);
+    return image;
   }
 
   process(source) {
     const start = performance.now();
     const faces = this.detect(source);
     const frame = faces.length && this._frame();
-    const embeddings = faces.map(f => this.embed(this._align(frame, f, this._cropCtx)));
+    const embeddings = faces.map(f => this.embed(this._align(frame, f)));
     return {faces, embeddings, ms: performance.now() - start};
   }
 
@@ -190,7 +195,7 @@ class FaceXSDK {
     const start = performance.now();
     const faces = this.detect(source);
     if (!faces.length) return {faces, noFace: true, similarity: 0, match: false, ms: performance.now() - start};
-    const embedding = this.embed(this._align(this._frame(), faces[0], this._cropCtx));
+    const embedding = this.embed(this._align(this._frame(), faces[0]));
     const similarity = this.cosSim(embedding, reference);
     return {faces, embedding, similarity, match: similarity > this.threshold, ms: performance.now() - start};
   }

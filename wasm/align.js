@@ -64,6 +64,13 @@ function alignFace(srcCtx, srcW, srcH, kps, dstCtx) {
 }
 
 function alignFacePixels(frame, kps, dstCtx) {
+  const image = dstCtx.createImageData(112, 112);
+  sampleFacePixels(frame, kps, image);
+  dstCtx.putImageData(image, 0, 0);
+  return image;
+}
+
+function sampleFacePixels(frame, kps, dstData) {
   const srcW = frame.width, srcH = frame.height;
   // We need inverse: for each dst pixel, find src pixel
   const [a, b, tx, ty] = getSimilarityTransform(kps, REF_POINTS);
@@ -78,7 +85,8 @@ function alignFacePixels(frame, kps, dstCtx) {
   const tyi = (bi * tx - ai * ty);
 
   const epsilon = 64 * Number.EPSILON * Math.max(srcW, srcH);
-  const dstData = dstCtx.createImageData(112, 112);
+  // A reused crop may have sampled valid pixels outside the new face.
+  dstData.data.fill(0);
   const src = frame.data;
   const dst = dstData.data;
 
@@ -113,8 +121,7 @@ function alignFacePixels(frame, kps, dstCtx) {
     }
   }
 
-  dstCtx.putImageData(dstData, 0, 0);
   return dstData;
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = {alignFace, alignFacePixels};
+if (typeof module !== 'undefined' && module.exports) module.exports = {alignFace, alignFacePixels, sampleFacePixels};

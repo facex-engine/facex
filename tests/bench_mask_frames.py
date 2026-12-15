@@ -38,12 +38,12 @@ def make_clip(directory, count):
     ], input=b"".join(frames), check=True)
 
 
-def benchmark(browser, url, rounds):
+def benchmark(browser, url, rounds, profile):
     pages = {}
     driver = (ROOT / "tests/bench_mask_frames.js").read_text()
     for revision in ("before", "after"):
         page = browser.new_page(viewport={"width": 1000, "height": 800})
-        page.goto(f"{url}/{revision}.html")
+        page.goto(f"{url}/{revision}/demo.html")
         page.wait_for_function("sdk?.ready || document.querySelector('#status').classList.contains('error')")
         if not page.evaluate("sdk.ready"):
             raise RuntimeError(page.locator("#status").text_content())
@@ -76,6 +76,14 @@ def benchmark(browser, url, rounds):
                    for key, values in samples.items()}
         print(json.dumps({"faces": count, "compared_frames": 6, "mismatches": 0,
                           "samples_per_version": rounds * 6, **summary}), flush=True)
+        if profile:
+            for key, page in pages.items():
+                data = page.evaluate("n => maskBench.run(n, false, true)", rounds * 6)
+                means = {stage: statistics.mean(frame[stage] for frame in data["profiles"])
+                         for stage in data["profiles"][0]}
+                print(json.dumps({"profile": key, "faces": count, "frames": len(data["profiles"]),
+                                  "mean_frame_ms": statistics.mean(data["samples"]),
+                                  "mean_stage_ms_per_frame": means}), flush=True)
 
 
 def main():
@@ -83,6 +91,10 @@ def main():
     parser.add_argument("detector", type=Path)
     parser.add_argument("embedder", type=Path)
     parser.add_argument("--baseline", type=Path, required=True, help="Previous demo_mask.html")
+    parser.add_argument("--baseline-assets", type=Path,
+                        help="Directory with the previous facex-sdk.js and align.js")
+    parser.add_argument("--profile", action="store_true",
+                        help="Time SDK stages in separate passes after each paired benchmark")
     parser.add_argument("--browser", choices=["chromium", "webkit"], default="chromium")
     parser.add_argument("--executable", help="Browser executable override")
     parser.add_argument("--rounds", type=int, default=8, help="Six frames per round per revision")
@@ -91,12 +103,18 @@ def main():
         parser.error("--rounds must be positive")
     with TemporaryDirectory() as directory:
         root = Path(directory)
-        for asset in (ROOT / "wasm").iterdir():
-            if asset.suffix in {".js", ".wasm"}:
-                (root / asset.name).symlink_to(asset)
-        for name, source in [("before.html", args.baseline), ("after.html", ROOT / "wasm/demo_mask.html"),
-                             ("yunet_fp32.bin", args.detector), ("edgeface_xs_fp32.bin", args.embedder)]:
-            (root / name).symlink_to(source.resolve(strict=True))
+        for revision, demo in (("before", args.baseline), ("after", ROOT / "wasm/demo_mask.html")):
+            assets = root / revision
+            assets.mkdir()
+            (assets / "demo.html").symlink_to(demo.resolve(strict=True))
+            for source in (ROOT / "wasm").iterdir():
+                if source.suffix not in {".js", ".wasm"}:
+                    continue
+                if revision == "before" and args.baseline_assets and source.name in {"facex-sdk.js", "align.js"}:
+                    source = args.baseline_assets / source.name
+                (assets / source.name).symlink_to(source.resolve(strict=True))
+            for name, source in (("yunet_fp32.bin", args.detector), ("edgeface_xs_fp32.bin", args.embedder)):
+                (assets / name).symlink_to(source.resolve(strict=True))
         for count in (1, 5):
             make_clip(root, count)
         handler = functools.partial(SimpleHTTPRequestHandler, directory=directory)
@@ -108,7 +126,7 @@ def main():
                     browser = getattr(playwright, args.browser).launch(executable_path=args.executable)
                     print(json.dumps({"browser": args.browser, "version": browser.version,
                                       "platform": platform.platform(), "cpu": platform.machine()}), flush=True)
-                    benchmark(browser, f"http://127.0.0.1:{server.server_port}", args.rounds)
+                    benchmark(browser, f"http://127.0.0.1:{server.server_port}", args.rounds, args.profile)
                     browser.close()
             finally:
                 server.shutdown()

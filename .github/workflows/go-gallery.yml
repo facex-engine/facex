@@ -130,16 +130,23 @@ jobs:
         run: |
           git fetch --no-tags --depth=1 origin main
           git rev-parse FETCH_HEAD
-          git show FETCH_HEAD:wasm/demo_mask.html > "$RUNNER_TEMP/mask-before.html"
+          mkdir -p "$RUNNER_TEMP/baseline-sdk"
+          for asset in facex-sdk.js align.js; do
+            git show "FETCH_HEAD:wasm/$asset" > "$RUNNER_TEMP/baseline-sdk/$asset"
+          done
           if ! command -v ffmpeg >/dev/null; then
             sudo apt-get update
             sudo apt-get install -y ffmpeg
           fi
           lscpu
-          args=(weights/yunet_fp32.bin data/edgeface_xs_fp32.bin --baseline "$RUNNER_TEMP/mask-before.html")
-          python tests/bench_mask_frames.py "${args[@]}" --browser chromium --executable "$(command -v google-chrome)"
+          weights=(weights/yunet_fp32.bin data/edgeface_xs_fp32.bin)
+          args=(--baseline wasm/demo_mask.html --baseline-assets "$RUNNER_TEMP/baseline-sdk" --profile)
+          chrome=(--browser chromium --executable "$(command -v google-chrome)")
+          python tests/bench_mask_frames.py "${weights[@]}" "${args[@]}" "${chrome[@]}"
+          python tests/bench_parallel_frames.py "${weights[@]}" "${chrome[@]}"
           python -m playwright install --with-deps webkit
-          python tests/bench_mask_frames.py "${args[@]}" --browser webkit
+          python tests/bench_mask_frames.py "${weights[@]}" "${args[@]}" --browser webkit
+          python tests/bench_parallel_frames.py "${weights[@]}" --browser webkit
   macos:
     runs-on: macos-15
     timeout-minutes: 10
