@@ -1,0 +1,46 @@
+name: ARM edge recognition
+on:
+  push:
+    branches: ['bench/edge/arm64-efficiency']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  recognition:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Record hardware and compiler
+        run: |
+          uname -a
+          lscpu
+          gcc --version
+          getconf PAGE_SIZE
+      - name: Verify the released XS model
+        run: |
+          curl -fsSL --retry 3 https://github.com/facex-engine/facex/releases/download/v1.0.0/edgeface_xs_fp32.bin -o "$RUNNER_TEMP/weights.bin"
+          echo "d23f7b3cf8bcda5e451b48cf012e7dc6c4963d5703fafb8893f956d0203691d8  $RUNNER_TEMP/weights.bin" | sha256sum -c -
+      - name: Build and validate the baseline and candidate
+        run: |
+          baseline=293526a74c78d47bb795deddb410a4ea41ffc07d
+          git worktree add --detach "$RUNNER_TEMP/base" "$baseline"
+          for revision in base candidate; do
+            source="$GITHUB_WORKSPACE"
+            if [[ "$revision" == base ]]; then source="$RUNNER_TEMP/base"; fi
+            for target in armv8-a native; do
+              flags="-O3 -march=$target -funroll-loops"
+              make -B -C "$source" cli-fp32 "CFLAGS=$flags"
+              mv "$source/facex-cli-fp32" "$RUNNER_TEMP/$revision-$target"
+              gcc $flags -DFACEX_FP32_ONLY -I"$source/include" "$source/tests/packed_math.c" "$source/src/transformer_ops.c" "$source/src/threadpool_stub.c" -lm -o "$RUNNER_TEMP/math"
+              "$RUNNER_TEMP/math"
+            done
+          done
+      - name: Compare persistent server requests on one CPU
+        run: |
+          python3 tests/bench_arm_edge.py "$RUNNER_TEMP/weights.bin" tests/test_face_160.raw \
+            "$RUNNER_TEMP/base-armv8-a" "$RUNNER_TEMP/candidate-armv8-a" "$RUNNER_TEMP/base-native" "$RUNNER_TEMP/candidate-native"
