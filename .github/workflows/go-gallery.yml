@@ -125,28 +125,16 @@ jobs:
           node tests/check_mask_demo.cjs
           node tests/check_worker_pixels.cjs
           python tests/check_browser_sdk.py weights/yunet_fp32.bin data/edgeface_xs_fp32.bin --chromium "$(command -v google-chrome)"
-      - name: Compare mask frame timings on browser benchmark branches
-        if: startsWith(github.ref, 'refs/heads/bench/browser/')
+      - name: Compare packed SIMD projections with released XS weights
+        if: github.ref == 'refs/heads/bench/browser/multiface-stages'
+        env:
+          EXPECTED_WEIGHTS_SHA256: d23f7b3cf8bcda5e451b48cf012e7dc6c4963d5703fafb8893f956d0203691d8
         run: |
-          git fetch --no-tags --depth=1 origin main
-          git rev-parse FETCH_HEAD
-          mkdir -p "$RUNNER_TEMP/baseline-sdk"
-          for asset in facex-sdk.js align.js; do
-            git show "FETCH_HEAD:wasm/$asset" > "$RUNNER_TEMP/baseline-sdk/$asset"
-          done
-          if ! command -v ffmpeg >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y ffmpeg
-          fi
-          lscpu
-          weights=(weights/yunet_fp32.bin data/edgeface_xs_fp32.bin)
-          args=(--baseline wasm/demo_mask.html --baseline-assets "$RUNNER_TEMP/baseline-sdk" --profile)
-          chrome=(--browser chromium --executable "$(command -v google-chrome)")
-          python tests/bench_mask_frames.py "${weights[@]}" "${args[@]}" "${chrome[@]}"
-          python tests/bench_parallel_frames.py "${weights[@]}" "${chrome[@]}"
-          python -m playwright install --with-deps webkit
-          python tests/bench_mask_frames.py "${weights[@]}" "${args[@]}" --browser webkit
-          python tests/bench_parallel_frames.py "${weights[@]}" --browser webkit
+          bench=tests/wasm_projection
+          cc -O3 -shared -fPIC -fno-fast-math -ffp-contract=off "$bench/projection.c" -o "$RUNNER_TEMP/projection.so"
+          python "$bench/verify_projection.py" "$RUNNER_TEMP/projection.so"
+          python3 "$bench/build_projection.py" wasm/facex.wasm "$RUNNER_TEMP/projection.wasm"
+          node "$bench/compare_projection.cjs" wasm/facex.js data/edgeface_xs_fp32.bin wasm/facex.wasm "$RUNNER_TEMP/projection.wasm"
   macos:
     runs-on: macos-15
     timeout-minutes: 10
@@ -163,6 +151,14 @@ jobs:
           bash download_weights.sh
           cd go/facex
           FACEX_POOL_TEST_EXE="$GITHUB_WORKSPACE/facex-cli-fp32" FACEX_POOL_TEST_WEIGHTS="$GITHUB_WORKSPACE/data/edgeface_xs_fp32.bin" go test -race -v -timeout=90s -run '^TestPoolRealEngine$' -count=1 ./...
+      - name: Compare packed SIMD projections with released XS weights
+        if: github.ref == 'refs/heads/bench/browser/multiface-stages'
+        env:
+          EXPECTED_WEIGHTS_SHA256: d23f7b3cf8bcda5e451b48cf012e7dc6c4963d5703fafb8893f956d0203691d8
+        run: |
+          bench=tests/wasm_projection
+          python3 "$bench/build_projection.py" wasm/facex.wasm "$RUNNER_TEMP/projection.wasm"
+          node "$bench/compare_projection.cjs" wasm/facex.js data/edgeface_xs_fp32.bin wasm/facex.wasm "$RUNNER_TEMP/projection.wasm"
   frvt:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
