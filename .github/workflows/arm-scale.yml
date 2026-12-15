@@ -33,3 +33,5 @@ jobs:
           cpu=$(python -c 'import os; print(min(os.sched_getaffinity(0)))')
           taskset -c "$cpu" python tests/edge_detector_scale.py "$RUNNER_TEMP/libfacex.so" \
             "$RUNNER_TEMP/edgeface_xs_fp32.bin" "$RUNNER_TEMP/yunet.bin" tests/test_face_160.raw
+          taskset -c "$cpu" python tests/edge_detector_threshold.py "$RUNNER_TEMP/libfacex.so" \
+            "$RUNNER_TEMP/edgeface_xs_fp32.bin" "$RUNNER_TEMP/yunet.bin" tests/test_face_160.raw
