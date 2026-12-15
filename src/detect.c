@@ -252,6 +252,38 @@ static void conv1x1(const float* in, int Ci, int HW, const float* w, const float
         }
         return;
     }
+#elif defined(__aarch64__) && defined(__ARM_NEON) && (defined(__GNUC__) || defined(__clang__))
+    /* Retain four output channels in registers across all input channels.
+     * Vector expressions preserve the compilation unit's FP contraction mode. */
+    typedef float V4 __attribute__((vector_size(16)));
+    if (Co % 4 == 0 && HW % 8 == 0) {
+        for (int co = 0; co < Co; co += 4) {
+            for (int i = 0; i < HW; i += 8) {
+                V4 lo[4], hi[4];
+                for (int k = 0; k < 4; k++) {
+                    float bias = b ? b[co+k] : 0;
+                    lo[k] = hi[k] = (V4){bias, bias, bias, bias};
+                }
+                for (int ci = 0; ci < Ci; ci++) {
+                    V4 x, y;
+                    const float* pixel = in + (size_t)ci*HW+i;
+                    memcpy(&x, pixel, sizeof(x));
+                    memcpy(&y, pixel+4, sizeof(y));
+                    for (int k = 0; k < 4; k++) {
+                        float weight = w[(size_t)(co+k)*Ci+ci];
+                        lo[k] += x * weight;
+                        hi[k] += y * weight;
+                    }
+                }
+                for (int k = 0; k < 4; k++) {
+                    float* dst = out + (size_t)(co+k)*HW+i;
+                    memcpy(dst, &lo[k], sizeof(V4));
+                    memcpy(dst + 4, &hi[k], sizeof(V4));
+                }
+            }
+        }
+        return;
+    }
 #endif
     /* Initialize output with bias */
     for (int co = 0; co < Co; co++) {
