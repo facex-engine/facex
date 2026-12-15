@@ -133,6 +133,9 @@
     <p><strong>Lock to me.</strong> Saves a 512-dim embedding of your current face.
     After that, the mask only follows the face whose embedding is closest
     to yours (cosine similarity > 0.3). Other faces in frame are ignored.</p>
+    <p>To try parallel matching, open the demo with <a href="?workers=2">two workers</a>
+    or <a href="?workers=4">four workers</a>. Each worker loads a separate copy of the embedding model.
+    The default runs matching on the main thread.</p>
     <p>Everything runs in the browser — no server, no upload.</p>
   </div>
 </div>
@@ -142,6 +145,7 @@
 <script src="align.js"></script>
 <script src="cache.js"></script>
 <script src="facex-sdk.js"></script>
+<script src="mask-pool.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
 const video    = $('video');
@@ -153,10 +157,13 @@ const btnLock  = $('btnLock');
 const btnUnlock= $('btnUnlock');
 const btnStop  = $('btnStop');
 
+const workerParam = new URLSearchParams(location.search).get('workers');
+const workerCount = /^[1-4]$/.test(workerParam) ? Number(workerParam) : 0;
 let sdk = null;
 let stream = null;
 let stopLoop = null;
 let refEmbedding = null;
+let referenceGeneration = 0;
 let selectedMask = '🎭';
 let frames = 0;
 let lastFpsT = performance.now();
@@ -238,23 +245,54 @@ function startLoop() {
   if (stopLoop) return;
   const useVideoFrames = typeof video.requestVideoFrameCallback === 'function' &&
                          typeof video.cancelVideoFrameCallback === 'function';
-  let pending;
+  let pending = null;
+  let pool = null;
+  let useWorkers = workerCount > 0;
   function schedule() {
     pending = useVideoFrames ? video.requestVideoFrameCallback(tick) : requestAnimationFrame(tick);
   }
+  function disableWorkers(reason) {
+    if (pool) pool.close();
+    pool = null;
+    useWorkers = false;
+    setStatus('Worker matching stopped. Using the main thread. ' + reason, 'ready');
+  }
   function stop() {
     stopLoop = null;
-    if (useVideoFrames) video.cancelVideoFrameCallback(pending);
-    else cancelAnimationFrame(pending);
+    if (pending !== null) {
+      if (useVideoFrames) video.cancelVideoFrameCallback(pending);
+      else cancelAnimationFrame(pending);
+    }
+    if (pool) pool.close();
   }
   stopLoop = stop;
   frames = fps = 0;
   lastFpsT = performance.now();
-  const tick = () => {
+  const tick = async () => {
     if (stopLoop !== stop) return;
+    pending = null;
     const t0 = performance.now();
-    // process() already detects every face before computing the embeddings.
-    const result = refEmbedding ? sdk.process(video) : null;
+    let result = null;
+    if (refEmbedding && useWorkers) {
+      const generation = referenceGeneration;
+      try {
+        pool ??= new MaskEmbeddingPool(sdk, workerCount);
+        result = await pool.process(video);
+      } catch (error) {
+        if (stopLoop !== stop) return;
+        disableWorkers(error.message);
+        schedule();
+        return;
+      }
+      if (stopLoop !== stop) return;
+      if (pool.fallbackReason) disableWorkers(pool.fallbackReason);
+      if (generation !== referenceGeneration) {
+        schedule();
+        return;
+      }
+    } else if (refEmbedding) {
+      result = sdk.process(video);
+    }
     const faces = result ? result.faces : sdk.detect(video);
     frames++;
     if (t0 - lastFpsT > 500) {
@@ -339,6 +377,7 @@ btnStart.onclick = async () => {
 btnLock.onclick = () => {
   const r = sdk.captureReference(video);
   if (!r) { setStatus('no face — try better lighting', 'error'); return; }
+  referenceGeneration++;
   refEmbedding = r.embedding;
   btnLock.style.display = 'none';
   btnUnlock.style.display = '';
@@ -346,6 +385,7 @@ btnLock.onclick = () => {
   setStatus('locked to your face — mask now follows only YOU', 'ready');
 };
 btnUnlock.onclick = () => {
+  referenceGeneration++;
   refEmbedding = null;
   btnLock.style.display = '';
   btnLock.disabled = false;

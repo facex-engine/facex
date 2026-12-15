@@ -30,8 +30,7 @@ function frameQueue() {
     fire() {
       for (const [key, fn] of pending) {
         pending.delete(key);
-        fn();
-        return;
+        return fn();
       }
     },
   };
@@ -54,7 +53,7 @@ class TestSDK {
 }
 
 const context = vm.createContext({
-  document, FaceXSDK: TestSDK, performance: { now: () => now },
+  document, FaceXSDK: TestSDK, URLSearchParams, location: { search: '' }, performance: { now: () => now },
   requestAnimationFrame: displayFrames.request,
   cancelAnimationFrame: displayFrames.cancel,
 });
@@ -126,3 +125,89 @@ assert.equal(detections, 20, 'Only presented video frames trigger analysis');
 checkRestart(videoFrames);
 elements.btnStop.onclick();
 assert.equal(videoFrames.pending.size, 0);
+
+async function checkWorkerLoop() {
+  const queue = frameQueue();
+  delete video.requestVideoFrameCallback;
+  delete video.cancelVideoFrameCallback;
+  const pools = [];
+  class TestPool {
+    constructor(sdk, count) {
+      assert.ok(sdk instanceof TestSDK);
+      assert.equal(count, 2);
+      pools.push(this);
+    }
+    process(source) {
+      assert.equal(source, video);
+      return new Promise((resolve, reject) => {
+        this.finish = () => resolve({ faces: [small], embeddings: [small.similarity] });
+        this.fail = () => reject(new Error('worker unavailable'));
+      });
+    }
+    close() { this.closed = true; }
+  }
+  const workerContext = vm.createContext({
+    document, FaceXSDK: TestSDK, URLSearchParams, location: { search: '?workers=2' },
+    MaskEmbeddingPool: TestPool, performance: { now: () => now },
+    requestAnimationFrame: queue.request, cancelAnimationFrame: queue.cancel,
+  });
+  vm.runInContext(script, workerContext);
+  const start = () => vm.runInContext('startLoop()', workerContext);
+  start();
+  await queue.fire();
+  assert.equal(pools.length, 0, 'Unlocked frames run without a pool');
+  elements.btnLock.onclick();
+  let work = queue.fire();
+  assert.equal(pools.length, 1);
+  assert.equal(queue.pending.size, 0, 'No frames queue behind an outstanding match');
+  pools[0].finish();
+  await work;
+  assert.match(elements.hud.innerHTML, /id: 0\.90/);
+
+  work = queue.fire();
+  const previousHUD = elements.hud.innerHTML;
+  elements.btnUnlock.onclick();
+  // A new capture can even return the same reference object in this fixture.
+  elements.btnLock.onclick();
+  now += 20;
+  pools[0].finish();
+  await work;
+  assert.equal(elements.hud.innerHTML, previousHUD);
+  assert.equal(queue.pending.size, 1);
+
+  work = queue.fire();
+  elements.btnStop.onclick();
+  assert.equal(pools[0].closed, true);
+  start();
+  const restarted = queue.fire();
+  assert.equal(pools.length, 2);
+  pools[0].finish();
+  await work;
+  assert.equal(elements.hud.innerHTML, '');
+  assert.equal(queue.pending.size, 0, 'Old completion cannot resume a stopped loop');
+  pools[1].fail();
+  await restarted;
+  assert.match(elements.status.textContent, /Using the main thread/);
+  assert.equal(pools[1].closed, true);
+  faces = [large];
+  embeddings = 0;
+  await queue.fire();
+  assert.equal(embeddings, 1, 'Failed worker matching falls back on the next frame');
+  assert.match(elements.hud.innerHTML, /id: 0\.40/);
+  assert.equal(pools.length, 2);
+  elements.btnStop.onclick();
+
+  start();
+  const recovered = queue.fire();
+  pools[2].fallbackReason = 'failed to load weights';
+  pools[2].finish();
+  await recovered;
+  assert.equal(pools[2].closed, true);
+  assert.match(elements.status.textContent, /Using the main thread.*failed to load weights/);
+  assert.match(elements.hud.innerHTML, /id: 0\.90/, 'Use the recovered frame before returning to serial');
+  await queue.fire();
+  assert.match(elements.hud.innerHTML, /id: 0\.40/);
+  assert.equal(pools.length, 3);
+  elements.btnStop.onclick();
+}
+checkWorkerLoop().catch(error => { console.error(error); process.exitCode = 1; });
