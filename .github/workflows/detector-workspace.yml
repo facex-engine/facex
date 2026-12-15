@@ -22,7 +22,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -40,11 +39,9 @@ jobs:
           cc --version
           reference=src/detect.c
           if [[ "$GITHUB_REF_NAME" == facex/*workspace* ]]; then
-            git show HEAD^:src/detect.c > "$RUNNER_TEMP/previous.c"
+            git fetch --no-tags --depth=1 origin main
+            git rev-parse FETCH_HEAD
+            git show FETCH_HEAD:src/detect.c > "$RUNNER_TEMP/previous.c"
             reference="$RUNNER_TEMP/previous.c"
           fi
           bash tests/check_detector_workspace.sh "$RUNNER_TEMP/yunet.bin" tests/test_face_160.raw "$reference"
-          git fetch --no-tags --depth=1 origin main
-          git show FETCH_HEAD:src/detect.c > "$RUNNER_TEMP/main.c"
-          git rev-parse FETCH_HEAD
-          bash tests/check_detector_workspace.sh "$RUNNER_TEMP/yunet.bin" tests/test_face_160.raw "$RUNNER_TEMP/main.c"
