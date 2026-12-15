@@ -34,7 +34,7 @@ def crops(fixture):
                     pixel = min(255, max(0, channel + (i % 3 - 1) * 10))
                     values.append(pixel / 127.5 - 1)
         result.append(values.tobytes())
-    # Unlabelled negative controls exercise a wider range of cosine scores.
+    # Unlabelled noise inputs exercise a wider range of cosine scores.
     for _ in range(8):
         result.append(array("f", (rng.uniform(-1, 1) for _ in range(112 * 112 * 3))).tobytes())
     return result
@@ -115,6 +115,12 @@ def run(args):
         expected = [[request(proc, x) for x in inputs] for proc in procs]
         for i, outputs in enumerate(expected):
             verify(args.binaries[i].name, expected[0], outputs)
+        by_name = {binary.name: rows for binary, rows in zip(args.binaries, expected)}
+        for pair in args.require_identical:
+            before, after = pair.split(",")
+            if by_name[before] != by_name[after]:
+                raise RuntimeError(f"Bitwise mismatch between {before} and {after}")
+            print(json.dumps(dict(bitwise_identical=[before, after], components=len(inputs) * DIM)), flush=True)
         rng = random.Random(8123)
         for faces in (1, 5):
             samples = [[] for _ in procs]
@@ -141,6 +147,8 @@ if __name__ == "__main__":
     parser.add_argument("weights", type=Path)
     parser.add_argument("fixture", type=Path)
     parser.add_argument("binaries", nargs="+", type=Path)
+    parser.add_argument("--require-identical", action="append", default=[], metavar="BEFORE,AFTER",
+                        help="Require every output byte to agree for this pair of executable names")
     parser.add_argument("--rounds", type=int, default=96)
     parser.add_argument("--limit-mib", type=int, default=64)
     args = parser.parse_args()

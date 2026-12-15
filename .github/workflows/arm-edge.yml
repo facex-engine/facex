@@ -29,9 +29,10 @@ jobs:
         run: |
           baseline=293526a74c78d47bb795deddb410a4ea41ffc07d
           git worktree add --detach "$RUNNER_TEMP/base" "$baseline"
-          for revision in base candidate; do
+          git worktree add --detach "$RUNNER_TEMP/tile" ed13f89ee7fe75edd582b4ddb09c0f7bde93542d
+          for revision in base tile candidate; do
             source="$GITHUB_WORKSPACE"
-            if [[ "$revision" == base ]]; then source="$RUNNER_TEMP/base"; fi
+            if [[ "$revision" != candidate ]]; then source="$RUNNER_TEMP/$revision"; fi
             for target in armv8-a native; do
               flags="-O3 -march=$target -funroll-loops"
               make -B -C "$source" cli-fp32 "CFLAGS=$flags"
@@ -40,7 +41,21 @@ jobs:
               "$RUNNER_TEMP/math"
             done
           done
+      - name: Check weight lifetime and handle allocation failures on ARM
+        run: |
+          gcc -O1 -g -DFACEX_FP32_ONLY -Iinclude -fno-omit-frame-pointer -fsanitize=address,undefined \
+            tests/weights_lifetime.c src/facex.c src/detect.c src/align.c src/transformer_ops.c \
+            src/weight_crypto.c src/threadpool_stub.c -Wl,--wrap=malloc,--wrap=free,--wrap=aligned_alloc,--wrap=calloc \
+            -lm -lpthread -o "$RUNNER_TEMP/lifetime"
+          ASAN_OPTIONS=detect_leaks=1:quarantine_size_mb=32 UBSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/lifetime" "$RUNNER_TEMP/weights.bin"
+          make -B cli-fp32 CFLAGS="-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined"
+          dd if=/dev/zero of="$RUNNER_TEMP/crop" bs=150528 count=1 status=none
+          ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 ./facex-cli-fp32 "$RUNNER_TEMP/weights.bin" --server < "$RUNNER_TEMP/crop" > "$RUNNER_TEMP/output"
+          test "$(wc -c < "$RUNNER_TEMP/output")" -eq 2048
       - name: Compare persistent server requests on one CPU
         run: |
           python3 tests/bench_arm_edge.py "$RUNNER_TEMP/weights.bin" tests/test_face_160.raw \
-            "$RUNNER_TEMP/base-armv8-a" "$RUNNER_TEMP/candidate-armv8-a" "$RUNNER_TEMP/base-native" "$RUNNER_TEMP/candidate-native"
+            "$RUNNER_TEMP/base-armv8-a" "$RUNNER_TEMP/tile-armv8-a" "$RUNNER_TEMP/candidate-armv8-a" \
+            "$RUNNER_TEMP/base-native" "$RUNNER_TEMP/tile-native" "$RUNNER_TEMP/candidate-native" \
+            --require-identical base-armv8-a,tile-armv8-a --require-identical tile-armv8-a,candidate-armv8-a \
+            --require-identical base-native,tile-native --require-identical tile-native,candidate-native
