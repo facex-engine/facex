@@ -13,6 +13,7 @@ FaceX detects faces, aligns them using five landmarks and computes recognition e
 | Detect and recognize faces in an image | [C](include/facex.h) or [Python](python/README.md) | RGB image → boxes, five landmark pairs, optional 512-component EdgeFace embeddings |
 | Handle concurrent recognition requests from Go | [EmbedPool](go/facex/pool.go) | Aligned RGB floats → independent results, with bounded queueing and context cancellation |
 | Detect, align and verify in a browser | [WebAssembly SDK](wasm/README.md) | Canvas, image or video → faces, crops and embeddings. Serve both modules and both weights with the application |
+| Run offline inference on Android ARM64 | [Android NDK quick start (简体中文)](docs/android-arm64-zh.md) | Local XS weights, FP32 on the CPU, Android API 24 or newer |
 | Run compact ONNX recognition | [MobileFaceNet Nano](MFN_README.md) | Aligned NCHW float32 → a 256-component unit vector |
 | Search a gallery with several views per identity | [Go](go/facex/identity.go) or [Python](python/README.md#identify-a-person-across-multiple-enrollment-photos) | Maximum cosine across enrolled views per identity, with score and margin thresholds |
 | Try mesh, landmarks, smile and anti-spoofing | [Hosted demo](https://facex-engine.github.io/facex/demo/) | The demo uses separate ONNX models for 98 landmarks, a 478-vertex mesh and Tiny recognition. [Demo sources](docs/demo) |

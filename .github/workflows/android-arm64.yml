@@ -1,0 +1,59 @@
+name: Android ARM64 offline recognition
+on:
+  push:
+    branches: [main, bench/edge/android-arm64-smoke]
+    paths:
+      - 'src/**'
+      - 'include/**'
+      - 'tools/build_android_arm64.sh'
+      - 'tests/android_arm64_probe.c'
+      - 'tests/check_android_arm64.py'
+      - '.github/workflows/android-arm64.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      NDK_REVISION: 27.2.12479018
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare Android NDK and AArch64 user emulation
+        run: |
+          ndk="$ANDROID_HOME/ndk/$NDK_REVISION"
+          if [[ ! -d "$ndk" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_REVISION"
+          fi
+          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-user
+      - name: Build the shared library and check an offline embedding consumer
+        run: |
+          bash tools/build_android_arm64.sh "$RUNNER_TEMP/arm64-v8a"
+          bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          cc="$bin/aarch64-linux-android24-clang"
+          "$cc" --version
+          qemu-aarch64 --version
+          "$cc" -Iinclude -O2 tests/android_arm64_probe.c -L"$RUNNER_TEMP/arm64-v8a" -lfacex -o "$RUNNER_TEMP/dynamic-probe"
+          "$cc" -Iinclude -O2 -static -fno-emulated-tls -DFACEX_STATIC_BIONIC_PROBE tests/android_arm64_probe.c "$RUNNER_TEMP/arm64-v8a/libfacex.a" -lm -o "$RUNNER_TEMP/static-probe"
+          gcc -O3 -march=x86-64 -DFACEX_FP32_ONLY -Iinclude tests/android_arm64_probe.c \
+            src/{facex,detect,align,transformer_ops,threadpool_stub,weight_crypto}.c -lm -pthread -o "$RUNNER_TEMP/reference"
+          weights="$RUNNER_TEMP/edgeface_xs_fp32.bin"
+          curl -fsSL --retry 2 https://github.com/facex-engine/facex/releases/download/v1.0.0/edgeface_xs_fp32.bin -o "$weights"
+          echo "d23f7b3cf8bcda5e451b48cf012e7dc6c4963d5703fafb8893f956d0203691d8  $weights" | sha256sum -c
+          "$RUNNER_TEMP/reference" "$weights" > "$RUNNER_TEMP/reference.f32"
+          qemu-aarch64 "$RUNNER_TEMP/static-probe" "$weights" > "$RUNNER_TEMP/android.f32"
+          "$bin/llvm-readelf" -dW "$RUNNER_TEMP/dynamic-probe"
+          python tests/check_android_arm64.py "$bin/llvm-readelf" "$RUNNER_TEMP/arm64-v8a/libfacex.so" \
+            include/facex.h "$RUNNER_TEMP/reference.f32" "$RUNNER_TEMP/android.f32"
+          sha256sum "$RUNNER_TEMP/arm64-v8a/"*
+      - name: Save the verified ARM64 libraries and public header
+        uses: actions/upload-artifact@v4
+        with:
+          name: facex-android-arm64-v8a-api24
+          path: ${{ runner.temp }}/arm64-v8a
+          retention-days: 14
