@@ -38,6 +38,12 @@ def make_clip(directory, count):
     ], input=b"".join(frames), check=True)
 
 
+def verify_workers(stats, expected, replies):
+    if (len(stats) != expected or sum(w["embeddings"] for w in stats) != replies or
+            any(not w["ready"] or w["embeddings"] == 0 or w.get("error") for w in stats)):
+        raise RuntimeError(f"Expected {expected} active workers and {replies} replies, observed {stats}")
+
+
 def benchmark(browser, url, rounds, profile, workers):
     pages = {}
     driver = (ROOT / "tests/bench_mask_frames.js").read_text()
@@ -66,14 +72,12 @@ def benchmark(browser, url, rounds, profile, workers):
                                   "requested_workers": workers}), flush=True)
             result = page.evaluate("() => maskBench.run(6, true)")
             worker_stats = result["workers"]
+            verify_workers(worker_stats, workers if parallel else 0, count * 6 if parallel else 0)
             if parallel:
-                if (len(worker_stats) != workers or
-                        any(not w["ready"] or w["embeddings"] == 0 for w in worker_stats) or
-                        sum(w["embeddings"] for w in worker_stats) != count * 6):
-                    raise RuntimeError(f"Parallel path did not serve every embedding: {worker_stats}")
                 print(json.dumps({"observed_workers": worker_stats}), flush=True)
-            elif workers and worker_stats:
-                raise RuntimeError(f"Unexpected workers for {revision} with {count} faces: {worker_stats}")
+            unique_frames = len({frame["pixels"] for frame in result["outputs"]})
+            if unique_frames != 6:
+                raise RuntimeError(f"Expected six distinct {revision} frames, decoded {unique_frames}")
             for output in result["outputs"]:
                 if len(output["scores"]) != count or output["faces"] != f"faces: {count}":
                     raise RuntimeError(f"Expected {count} faces, observed {output}")
@@ -86,6 +90,8 @@ def benchmark(browser, url, rounds, profile, workers):
         for i in range(rounds):
             for key in list(pages)[::1 if i % 2 == 0 else -1]:
                 result = pages[key].evaluate("() => maskBench.run(6, false)")
+                parallel = bool(workers and key == "after" and count == 5)
+                verify_workers(result["workers"], workers if parallel else 0, count * 6 if parallel else 0)
                 samples[key].extend(result["samples"])
         summary = {key: {"p50_ms": statistics.median(values),
                          "p95_ms": sorted(values)[math.ceil(.95 * len(values)) - 1]}

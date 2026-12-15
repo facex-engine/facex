@@ -162,6 +162,7 @@ const workerCount = /^[1-4]$/.test(workerParam) ? Number(workerParam) : 0;
 let sdk = null;
 let stream = null;
 let stopLoop = null;
+let pool = null;
 let refEmbedding = null;
 let referenceGeneration = 0;
 let selectedMask = '🎭';
@@ -241,19 +242,21 @@ function toLayerCoords(face) {
 }
 
 // ---- detection loop
+function releasePool() {
+  if (pool) pool.close();
+  pool = null;
+}
 function startLoop() {
   if (stopLoop) return;
   const useVideoFrames = typeof video.requestVideoFrameCallback === 'function' &&
                          typeof video.cancelVideoFrameCallback === 'function';
   let pending = null;
-  let pool = null;
   let useWorkers = workerCount > 0;
   function schedule() {
     pending = useVideoFrames ? video.requestVideoFrameCallback(tick) : requestAnimationFrame(tick);
   }
   function disableWorkers(reason) {
-    if (pool) pool.close();
-    pool = null;
+    releasePool();
     useWorkers = false;
     setStatus('Worker matching stopped. Using the main thread. ' + reason, 'ready');
   }
@@ -263,7 +266,7 @@ function startLoop() {
       if (useVideoFrames) video.cancelVideoFrameCallback(pending);
       else cancelAnimationFrame(pending);
     }
-    if (pool) pool.close();
+    releasePool();
   }
   stopLoop = stop;
   frames = fps = 0;
@@ -280,16 +283,16 @@ function startLoop() {
         result = await pool.process(video);
       } catch (error) {
         if (stopLoop !== stop) return;
-        disableWorkers(error.message);
+        if (generation === referenceGeneration) disableWorkers(error.message);
         schedule();
         return;
       }
       if (stopLoop !== stop) return;
-      if (pool.fallbackReason) disableWorkers(pool.fallbackReason);
       if (generation !== referenceGeneration) {
         schedule();
         return;
       }
+      if (pool.fallbackReason) disableWorkers(pool.fallbackReason);
     } else if (refEmbedding) {
       result = sdk.process(video);
     }
@@ -387,6 +390,7 @@ btnLock.onclick = () => {
 btnUnlock.onclick = () => {
   referenceGeneration++;
   refEmbedding = null;
+  releasePool();
   btnLock.style.display = '';
   btnLock.disabled = false;
   btnUnlock.style.display = 'none';

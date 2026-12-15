@@ -144,7 +144,10 @@ async function checkWorkerLoop() {
         this.fail = () => reject(new Error('worker unavailable'));
       });
     }
-    close() { this.closed = true; }
+    close() {
+      this.closed = true;
+      if (this.rejectOnClose) this.fail();
+    }
   }
   const workerContext = vm.createContext({
     document, FaceXSDK: TestSDK, URLSearchParams, location: { search: '?workers=2' },
@@ -164,50 +167,70 @@ async function checkWorkerLoop() {
   await work;
   assert.match(elements.hud.innerHTML, /id: 0\.90/);
 
-  work = queue.fire();
   const previousHUD = elements.hud.innerHTML;
+  for (const settle of ['finish', 'fail']) {
+    work = queue.fire();
+    const old = pools.at(-1);
+    const count = pools.length;
+    old.rejectOnClose = settle === 'fail';
+    elements.btnUnlock.onclick();
+    assert.equal(old.closed, true, 'Unlock releases workers while a frame is pending');
+    elements.btnLock.onclick();
+    now += 20;
+    // One worker resolves late. The other has already rejected on close.
+    if (settle === 'finish') old.finish();
+    await work;
+    assert.equal(elements.hud.innerHTML, previousHUD);
+    assert.match(elements.status.textContent, /locked to your face/);
+    assert.equal(queue.pending.size, 1);
+    const fresh = queue.fire();
+    assert.equal(pools.length, count + 1);
+    pools.at(-1).finish();
+    await fresh;
+  }
   elements.btnUnlock.onclick();
-  // A new capture can even return the same reference object in this fixture.
+  assert.equal(pools.at(-1).closed, true, 'Unlock also releases an idle pool');
+  const released = pools.length;
+  await queue.fire();
+  assert.equal(pools.length, released);
   elements.btnLock.onclick();
-  now += 20;
-  pools[0].finish();
-  await work;
-  assert.equal(elements.hud.innerHTML, previousHUD);
-  assert.equal(queue.pending.size, 1);
 
   work = queue.fire();
+  const stopped = pools.at(-1);
   elements.btnStop.onclick();
-  assert.equal(pools[0].closed, true);
+  assert.equal(stopped.closed, true);
   start();
   const restarted = queue.fire();
-  assert.equal(pools.length, 2);
-  pools[0].finish();
+  const active = pools.at(-1);
+  assert.notStrictEqual(stopped, active);
+  stopped.finish();
   await work;
   assert.equal(elements.hud.innerHTML, '');
   assert.equal(queue.pending.size, 0, 'Old completion cannot resume a stopped loop');
-  pools[1].fail();
+  active.fail();
   await restarted;
   assert.match(elements.status.textContent, /Using the main thread/);
-  assert.equal(pools[1].closed, true);
+  assert.equal(active.closed, true);
   faces = [large];
   embeddings = 0;
   await queue.fire();
   assert.equal(embeddings, 1, 'Failed worker matching falls back on the next frame');
   assert.match(elements.hud.innerHTML, /id: 0\.40/);
-  assert.equal(pools.length, 2);
+  assert.strictEqual(pools.at(-1), active);
   elements.btnStop.onclick();
 
   start();
   const recovered = queue.fire();
-  pools[2].fallbackReason = 'failed to load weights';
-  pools[2].finish();
+  const recovering = pools.at(-1);
+  recovering.fallbackReason = 'failed to load weights';
+  recovering.finish();
   await recovered;
-  assert.equal(pools[2].closed, true);
+  assert.equal(recovering.closed, true);
   assert.match(elements.status.textContent, /Using the main thread.*failed to load weights/);
   assert.match(elements.hud.innerHTML, /id: 0\.90/, 'Use the recovered frame before returning to serial');
   await queue.fire();
   assert.match(elements.hud.innerHTML, /id: 0\.40/);
-  assert.equal(pools.length, 3);
+  assert.strictEqual(pools.at(-1), recovering);
   elements.btnStop.onclick();
 }
 checkWorkerLoop().catch(error => { console.error(error); process.exitCode = 1; });

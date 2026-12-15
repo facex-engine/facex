@@ -1,7 +1,6 @@
 // Replay paused video frames. Decode, seeking and browser presentation are outside the timer.
 async () => {
   const tracked = [];
-  let checkingWorkers = false;
   const NativeWorker = window.Worker;
   window.Worker = class extends NativeWorker {
     constructor(url, ...options) {
@@ -13,12 +12,15 @@ async () => {
         if (data.type === 'ready') {
           record.ready = true;
           if (Number.isFinite(data.heapBytes)) record.heapBytes = data.heapBytes;
-        } else if (checkingWorkers && data.type === 'emb' && data.emb instanceof Float32Array) {
+        } else if (data.type === 'emb' && data.emb instanceof Float32Array) {
           record.embeddings++;
+        } else if (data.type === 'error') {
+          record.error = data.message;
         }
       });
     }
   };
+  const onVideoFrame = video.requestVideoFrameCallback?.bind(video);
   let callback;
   window.requestAnimationFrame = fn => { callback = fn; return 1; };
   video.requestVideoFrameCallback = fn => { callback = fn; return 1; };
@@ -40,6 +42,32 @@ async () => {
       video.addEventListener('error', () => finish(new Error(video.error.message)), options);
       action();
     });
+  }
+
+  async function seekFrame(time, index) {
+    if (video.currentTime === time) return;
+    if (!onVideoFrame) {
+      await eventAfter('seeked', () => { video.currentTime = time; });
+      return;
+    }
+    // A seek can finish before the paused frame reaches the compositor.
+    const presented = new Promise((resolve, reject) => {
+      let handle;
+      const timeout = setTimeout(() => {
+        video.cancelVideoFrameCallback(handle);
+        reject(new Error('Video did not present frame ' + index));
+      }, 10000);
+      const check = (_, metadata) => {
+        if (Math.floor(metadata.mediaTime * 5 + 0.01) === index) {
+          clearTimeout(timeout);
+          resolve();
+        } else {
+          handle = onVideoFrame(check);
+        }
+      };
+      handle = onVideoFrame(check);
+    });
+    await Promise.all([presented, eventAfter('seeked', () => { video.currentTime = time; })]);
   }
 
   async function sha256(bytes) {
@@ -87,7 +115,6 @@ async () => {
         }
       }
       let scores, vectors;
-      checkingWorkers = inspect;
       for (const worker of tracked) worker.embeddings = 0;
       if (inspect) {
         sdk.cosSim = function(a, b) {
@@ -102,9 +129,7 @@ async () => {
         for (let i = 0; i < rounds; i++) {
           const frame = i % 6;
           const time = (frame + 0.5) / 5;
-          if (video.currentTime !== time) {
-            await eventAfter('seeked', () => { video.currentTime = time; });
-          }
+          await seekFrame(time, frame);
           if (inspect) {
             scores = [];
             vectors = [];
@@ -127,7 +152,6 @@ async () => {
           }
         }
       } finally {
-        checkingWorkers = false;
         if (inspect) sdk.cosSim = cosSim;
         Object.assign(sdk, originals);
       }
