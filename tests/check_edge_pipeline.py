@@ -45,6 +45,9 @@ def main():
     parser.add_argument("fixture")
     parser.add_argument("--qemu")
     parser.add_argument("--samples", type=int, default=0)
+    parser.add_argument("--reference-name", default="main")
+    parser.add_argument("--exact", action="store_true",
+                        help="Require identical ordered face records on matching CPU builds")
     args = parser.parse_args()
     files = [args.weights, args.detector, args.fixture]
     commands = [[args.reference], ([args.qemu] if args.qemu else []) + [args.candidate]]
@@ -54,7 +57,11 @@ def main():
         try:
             records = []
             for index in (1, 2, 3, 0, 2, 1):
-                records.extend(compare(*(frame(p, index) for p in engines)))
+                before, after = (frame(p, index) for p in engines)
+                if args.exact and any(RECORD.pack(*a) != RECORD.pack(*b)
+                                      for a, b in zip(before, after, strict=True)):
+                    raise ValueError(f"Scene {index} produced different ordered face records")
+                records.extend(compare(before, after))
             geo, score, cosines, drifts = zip(*records)
             print(f"6 frames, {len(records)} matched faces, {len(records)*512} embedding components, "
                   f"max_geometry_px={max(geo):.8g} max_score_delta={max(score):.8g} "
@@ -71,7 +78,7 @@ def main():
                         start = time.perf_counter_ns()
                         frame(engines[rev], index)
                         samples[rev].append((time.perf_counter_ns() - start) / 1e6)
-                for name, times in zip(("main", "combined"), samples):
+                for name, times in zip((args.reference_name, "combined"), samples):
                     print(f"{name} faces={COUNTS[index]} samples={len(times)} "
                           f"median_ms={statistics.median(times):.3f} "
                           f"p95_ms={sorted(times)[math.ceil(.95*len(times))-1]:.3f}", flush=True)

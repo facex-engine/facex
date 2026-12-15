@@ -93,3 +93,11 @@ jobs:
           cpu=$(python3 -c 'import os;print(min(os.sched_getaffinity(0)))')
           taskset -c "$cpu" python3 tests/check_edge_pipeline.py "$RUNNER_TEMP/edge-reference" "$RUNNER_TEMP/edge-candidate" \
             "$RUNNER_TEMP/edgeface_xs_fp32.bin" "$RUNNER_TEMP/yunet.bin" tests/test_face_160.raw --samples 48
+          previous=7dfa6822ce2d22010db3d7f7bcc6bd931877cc0b
+          git fetch --no-tags --depth=1 origin "$previous"
+          mkdir -p "$RUNNER_TEMP/previous-edge"
+          git archive "$previous" include src | tar -x -C "$RUNNER_TEMP/previous-edge"
+          bash tests/build_edge_probe.sh "$RUNNER_TEMP/previous-edge" "$RUNNER_TEMP/edge-previous" armv8-a
+          taskset -c "$cpu" python3 tests/check_edge_pipeline.py "$RUNNER_TEMP/edge-previous" "$RUNNER_TEMP/edge-candidate" \
+            "$RUNNER_TEMP/edgeface_xs_fp32.bin" "$RUNNER_TEMP/yunet.bin" tests/test_face_160.raw \
+            --reference-name 7dfa682 --exact --samples 96
