@@ -1024,6 +1024,11 @@ static int engine_init(const char* weights_path, Weights* weights, const char* l
         size_t bytes = (size_t)packed_b_fp32_size(K, N) * sizeof(float);
 #ifdef _WIN32
         fp->data = _aligned_malloc(bytes, 64);
+#elif defined(__ANDROID__) && __ANDROID_API__ < 28
+        /* Bionic added aligned_alloc in API 28. */
+        void *data = NULL;
+        if (posix_memalign(&data, 64, bytes) != 0) goto fail;
+        fp->data = data;
 #else
         fp->data = aligned_alloc(64, (bytes + 63) & ~(size_t)63);
 #endif
