@@ -80,6 +80,8 @@ def prepare(root, count):
                     metadata_sha256=hashes, eligible=len(eligible), photos=photos)
     path = root / "manifest.json"
     path.write_text(json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n")
+    if count == 200 and digest(path) != "b2d7390a5822aada89d7c589b68c923b5c9e7900c6b31c24aca4ef8e138df4b5":
+        raise ValueError("Validation sample or its source metadata changed")
     print("Corpus", json.dumps(dict(metadata_sha256=hashes, eligible=len(eligible), selected=len(ids),
                                     manifest_sha256=digest(path))), flush=True)
 
@@ -142,6 +144,9 @@ def evaluate(root, weights, library, reference_library):
     results = defaultdict(Counter)
     times = defaultdict(list)
     records = 0
+    different = Counter()
+    changed_counts = Counter()
+    first = {}
     try:
         for order, photo in enumerate(manifest["photos"]):
             path = root / (photo["id"] + ".jpg")
@@ -156,8 +161,12 @@ def evaluate(root, weights, library, reference_library):
                 dets, latency = detector.run(raw, w, h)
                 if reference:
                     other, _ = reference.run(raw, w, h)
-                    if len(dets) != len(other) or bytes(detector.output)[:len(dets)*C.sizeof(Face)] != bytes(reference.output)[:len(other)*C.sizeof(Face)]:
-                        raise RuntimeError(f"Reference difference on {photo['id']} at {edge}")
+                    baseline = C.string_at(detector.output, len(dets) * C.sizeof(Face))
+                    candidate = C.string_at(reference.output, len(other) * C.sizeof(Face))
+                    if baseline != candidate:
+                        different[edge] += 1
+                        changed_counts[edge] += len(dets) != len(other)
+                        first.setdefault(edge, photo["id"])
                 records += len(dets)
                 times[edge].append(latency)
                 boxes = [[x1*w, y1*h, x2*w, y2*h] for x1,y1,x2,y2 in photo["boxes"]]
@@ -183,7 +192,11 @@ def evaluate(root, weights, library, reference_library):
                       p95_ms=round(sorted(samples)[math.ceil(.95*len(samples))-1],3))
         print("FaceBoxResult", json.dumps(result, sort_keys=True), flush=True)
     if reference:
-        print(f"Reference equality across {records} detection records")
+        print("ReferenceComparison", json.dumps(dict(baseline_records=records,
+              different_frames_by_edge=different, changed_counts_by_edge=changed_counts,
+              first_difference=first), sort_keys=True), flush=True)
+        if different:
+            raise ValueError("One or more returned detection records differed")
 
 
 def main():
