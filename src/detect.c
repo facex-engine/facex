@@ -12,6 +12,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 #ifdef __AVX2__
 #include <immintrin.h>
 #ifdef __wasm_simd128__
@@ -114,6 +117,33 @@ static void conv2d(const float* in, int Ci, int Hi, int Wi,
                         }
                     }
                     _mm256_storeu_ps(out + (size_t)co*Ho*Wo + oy*Wo + ox, acc);
+                    ox += 7;
+                    continue;
+                }
+#elif defined(__aarch64__) && defined(__ARM_NEON)
+                if (K == 3 && s == 2 && pad == 1 && oy > 0 && oy*2 + 1 < Hi &&
+                    ox > 0 && ox*2 + 15 < Wi) {
+                    float32x4_t lo = vdupq_n_f32(b ? b[co] : 0);
+                    float32x4_t hi = lo;
+                    for (int ci = 0; ci < Ci; ci++) {
+                        for (int ky = 0; ky < 3; ky++) {
+                            const float *row = in + (size_t)ci*Hi*Wi + (oy*2 + ky-1)*Wi + ox*2-1;
+                            const float *weights = w + ((size_t)co*Ci + ci)*9 + ky*3;
+                            /* Deinterleave stride-two inputs. The third tap reuses
+                             * the first tap shifted by one output position. */
+                            float32x4x2_t left = vld2q_f32(row);
+                            float32x4x2_t right = vld2q_f32(row + 8);
+                            lo += left.val[0] * weights[0];
+                            hi += right.val[0] * weights[0];
+                            lo += left.val[1] * weights[1];
+                            hi += right.val[1] * weights[1];
+                            lo += vextq_f32(left.val[0], right.val[0], 1) * weights[2];
+                            hi += vextq_f32(right.val[0], vdupq_n_f32(row[16]), 1) * weights[2];
+                        }
+                    }
+                    float *dst = out + (size_t)co*Ho*Wo + oy*Wo + ox;
+                    vst1q_f32(dst, lo);
+                    vst1q_f32(dst + 4, hi);
                     ox += 7;
                     continue;
                 }

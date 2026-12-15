@@ -5,6 +5,7 @@ on:
       - 'src/detect.c'
       - 'include/detect.h'
       - 'tests/detect_workspace.c'
+      - 'tests/check_detector_stem.c'
       - 'tests/check_detector_workspace.sh'
       - '.github/workflows/detector-workspace.yml'
   workflow_dispatch:
@@ -33,6 +34,12 @@ jobs:
           echo "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4  $RUNNER_TEMP/yunet.onnx" | sha256sum --check
           python tools/export_yunet_weights.py "$RUNNER_TEMP/yunet.onnx" "$RUNNER_TEMP/yunet.bin"
           echo "bf2a36bd1a3be7310a1062a22726a089bfee79c29b3cac16e3ffe568d4433d69  $RUNNER_TEMP/yunet.bin" | sha256sum --check
+      - name: Check detector stem borders
+        run: |
+          for flag in fast off; do
+            cc -O3 -ffp-contract="$flag" -Iinclude tests/check_detector_stem.c -lm -o "$RUNNER_TEMP/stem"
+            "$RUNNER_TEMP/stem"
+          done
       - name: Compare detector outputs and count allocations
         run: |
           lscpu
