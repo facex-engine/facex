@@ -20,10 +20,14 @@ POSITIONS = [(40, 50), (245, 50), (455, 50), (120, 270), (380, 270)]
 
 def make_clip(directory, count):
     tile = Image.frombytes("RGB", (160, 160), (ROOT / "tests/test_face_160.raw").read_bytes())
+    positions = POSITIONS
+    if count == 1:
+        tile = tile.resize((320, 320))
+        positions = [(160, 80)]
     frames = []
     for i in range(6):
         canvas = Image.new("RGB", (640, 480))
-        for x, y in POSITIONS[:count]:
+        for x, y in positions:
             canvas.paste(tile, (x + 2 * i, y + i))
         frames.append(canvas.tobytes())
     subprocess.run([

@@ -3,6 +3,8 @@ async () => {
   let callback;
   window.requestAnimationFrame = fn => { callback = fn; return 1; };
   video.requestVideoFrameCallback = fn => { callback = fn; return 1; };
+  video.autoplay = false;
+  video.preload = 'auto';
   startLoop();
 
   async function eventAfter(name, action) {
