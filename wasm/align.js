@@ -24,10 +24,18 @@ const REF_POINTS = [
  *   y' = b*x + a*y + ty
  */
 function getSimilarityTransform(src, dst) {
+  if (!Array.isArray(src) || src.length !== dst.length) {
+    throw new RangeError('Expected five landmark pairs');
+  }
   const n = src.length;
   let sx = 0, sy = 0, dx = 0, dy = 0;
   for (let i = 0; i < n; i++) {
-    sx += src[i][0]; sy += src[i][1];
+    const point = src[i];
+    if (point == null || point.length !== 2 ||
+        !Number.isFinite(point[0]) || !Number.isFinite(point[1])) {
+      throw new RangeError('Expected two finite coordinates per landmark');
+    }
+    sx += point[0]; sy += point[1];
     dx += dst[i][0]; dy += dst[i][1];
   }
   sx /= n; sy /= n; dx /= n; dy /= n;
@@ -60,13 +68,16 @@ function getSimilarityTransform(src, dst) {
  * @returns {ImageData} - 112x112 aligned face
  */
 function alignFace(srcCtx, srcW, srcH, kps, dstCtx) {
-  return alignFacePixels(srcCtx.getImageData(0, 0, srcW, srcH), kps, dstCtx);
+  const transform = getSimilarityTransform(kps, REF_POINTS);
+  return warpFacePixels(srcCtx.getImageData(0, 0, srcW, srcH), transform, dstCtx);
 }
 
 function alignFacePixels(frame, kps, dstCtx) {
+  return warpFacePixels(frame, getSimilarityTransform(kps, REF_POINTS), dstCtx);
+}
+
+function warpFacePixels(frame, [a, b, tx, ty], dstCtx) {
   const srcW = frame.width, srcH = frame.height;
-  // We need inverse: for each dst pixel, find src pixel
-  const [a, b, tx, ty] = getSimilarityTransform(kps, REF_POINTS);
 
   // Inverse transform: src = inverse(M) * dst
   // M = [a, -b, tx; b, a, ty]
