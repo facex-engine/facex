@@ -32,9 +32,7 @@ async () => {
       clipUrl = URL.createObjectURL(await clip.blob());
       await eventAfter('loadeddata', () => { video.src = clipUrl; });
       video.pause();
-      const reference = sdk.captureReference(video);
-      if (!reference) throw new Error('Missing reference face');
-      refEmbedding = reference.embedding;
+
     },
     async run(rounds, inspect) {
       const samples = [];
@@ -60,7 +58,10 @@ async () => {
           callback(start, {mediaTime: time, presentedFrames: i + 1});
           samples.push(performance.now() - start);
           if (inspect) {
-            outputs.push({scores, mask: maskEl.style.cssText, faces: hud.firstElementChild.textContent});
+            const source = sdk._sourceCtx.getImageData(0, 0, video.videoWidth, video.videoHeight);
+            const digest = await crypto.subtle.digest('SHA-256', source.data);
+            const pixels = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+            outputs.push({pixels, scores, mask: maskEl.style.cssText, faces: hud.firstElementChild.textContent});
           }
         }
       } finally {

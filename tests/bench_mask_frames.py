@@ -49,17 +49,23 @@ def benchmark(browser, url, rounds):
             raise RuntimeError(page.locator("#status").text_content())
         page.evaluate(driver)
         pages[revision] = page
+    reference = None
     for count in (1, 5):
         outputs = []
         for page in pages.values():
             page.evaluate("n => maskBench.scene(n)", count)
+            if reference is None:
+                reference = page.evaluate("() => Array.from(sdk.captureReference(video).embedding)")
+            page.evaluate("v => { refEmbedding = Float32Array.from(v); }", reference)
             result = page.evaluate("() => maskBench.run(6, true)")
             for output in result["outputs"]:
                 if len(output["scores"]) != count or output["faces"] != f"faces: {count}":
                     raise RuntimeError(f"Expected {count} faces, observed {output}")
             outputs.append(result["outputs"])
         if outputs[0] != outputs[1]:
-            raise RuntimeError(f"Mask choice, score or overlay changed on the {count} face clip")
+            for index, (before, after) in enumerate(zip(*outputs)):
+                if before != after:
+                    raise RuntimeError(f"{count} faces, frame {index}: before={before}, after={after}")
         samples = {key: [] for key in pages}
         for i in range(rounds):
             for key in list(pages)[::1 if i % 2 == 0 else -1]:
