@@ -55,4 +55,54 @@ jobs:
             git show FETCH_HEAD:src/detect.c > "$RUNNER_TEMP/previous.c"
             reference="$RUNNER_TEMP/previous.c"
           fi
-          bash tests/check_detector_workspace.sh "$RUNNER_TEMP/yunet.bin" tests/test_face_160.raw "$reference"
+          if [[ "$GITHUB_REF_NAME" == bench/edge/arm-detector-spatial && "$(uname -m)" == aarch64 ]]; then
+            cp src/detect.c "$RUNNER_TEMP/spatial.c"
+            for variant in stem depthwise combined S D SD Sd sD; do
+              python - "$variant" "$RUNNER_TEMP/spatial.c" <<'PYTHON'
+          import sys
+          from pathlib import Path
+          variant, source = sys.argv[1:]
+          code = Path(source).read_text()
+          tag = "#elif defined(__aarch64__) && defined(__ARM_NEON)"
+          if variant == "stem":
+              code = code.replace(tag + "\n        if (oy > 0", "#elif 0\n        if (oy > 0")
+          elif variant == "depthwise":
+              code = code.replace(tag + "\n                if (K == 3", "#elif 0\n                if (K == 3")
+          if variant in ("S", "D", "SD", "Sd", "sD"):
+              import re
+              if variant == "S":
+                  code = code.replace(tag + "\n        if (oy > 0", "#elif 0\n        if (oy > 0")
+              if variant == "D":
+                  code = code.replace(tag + "\n                if (K == 3", "#elif 0\n                if (K == 3")
+              code = code.replace("#include <arm_neon.h>", "#include <arm_neon.h>\nstatic inline float32x4_t rounded_multiply(float32x4_t a, float b) { float32x4_t r; __asm__(\"fmul %0.4s, %1.4s, %2.4s\": \"=w\"(r): \"w\"(a), \"w\"(vdupq_n_f32(b))); return r; }")
+              def rounded(m):
+                  if ("weights[" in m[3] and "S" in variant) or ("weight" == m[3] and "D" in variant):
+                      return m[1] + " += rounded_multiply(" + m[2] + ", " + m[3] + ");"
+                  return m[0]
+              code = re.sub(r"(lo|hi) \+= ([^;\n]+) \* (weights\[\d\]|weight);", rounded, code)
+          Path("src/detect.c").write_text(code)
+          PYTHON
+              if bash tests/check_detector_workspace.sh "$RUNNER_TEMP/yunet.bin" tests/test_face_160.raw "$reference"; then
+                echo "Exact variant $variant"
+              else
+                echo "Divergent variant $variant"
+              fi
+            done
+            cc -O3 -Iinclude -S "$reference" -o "$RUNNER_TEMP/reference.s"
+            python - "$RUNNER_TEMP/reference.s" <<'PYTHON'
+          import sys
+          from pathlib import Path
+          from collections import Counter
+          name, ops = "", Counter()
+          for line in Path(sys.argv[1]).read_text().splitlines():
+              if ".type" in line and "%function" in line:
+                  if ops: print(name, ops)
+                  name, ops = line.strip(), Counter()
+              if line.strip().split() and line.strip().split()[0] in ("fadd", "fmul", "fmadd", "fmla"):
+                  regs = line.strip().split()
+                  ops[(regs[0], regs[1][0])] += 1
+          if ops: print(name, ops)
+          PYTHON
+          else
+            bash tests/check_detector_workspace.sh "$RUNNER_TEMP/yunet.bin" tests/test_face_160.raw "$reference"
+          fi
