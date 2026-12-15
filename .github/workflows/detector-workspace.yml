@@ -44,3 +44,7 @@ jobs:
             reference="$RUNNER_TEMP/previous.c"
           fi
           bash tests/check_detector_workspace.sh "$RUNNER_TEMP/yunet.bin" tests/test_face_160.raw "$reference"
+          git fetch --no-tags --depth=1 origin main
+          git show FETCH_HEAD:src/detect.c > "$RUNNER_TEMP/main.c"
+          git rev-parse FETCH_HEAD
+          bash tests/check_detector_workspace.sh "$RUNNER_TEMP/yunet.bin" tests/test_face_160.raw "$RUNNER_TEMP/main.c"
