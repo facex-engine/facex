@@ -12,6 +12,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 #ifdef __AVX2__
 #include <immintrin.h>
 #ifdef __wasm_simd128__
@@ -114,6 +117,33 @@ static void conv2d(const float* in, int Ci, int Hi, int Wi,
                         }
                     }
                     _mm256_storeu_ps(out + (size_t)co*Ho*Wo + oy*Wo + ox, acc);
+                    ox += 7;
+                    continue;
+                }
+#elif defined(__aarch64__) && defined(__ARM_NEON)
+                if (K == 3 && s == 2 && pad == 1 && oy > 0 && oy*2 + 1 < Hi &&
+                    ox > 0 && ox*2 + 15 < Wi) {
+                    float32x4_t lo = vdupq_n_f32(b ? b[co] : 0);
+                    float32x4_t hi = lo;
+                    for (int ci = 0; ci < Ci; ci++) {
+                        for (int ky = 0; ky < 3; ky++) {
+                            const float *row = in + (size_t)ci*Hi*Wi + (oy*2 + ky-1)*Wi + ox*2-1;
+                            const float *weights = w + ((size_t)co*Ci + ci)*9 + ky*3;
+                            /* Deinterleave stride-two inputs. The third tap reuses
+                             * the first tap shifted by one output position. */
+                            float32x4x2_t left = vld2q_f32(row);
+                            float32x4x2_t right = vld2q_f32(row + 8);
+                            lo += left.val[0] * weights[0];
+                            hi += right.val[0] * weights[0];
+                            lo += left.val[1] * weights[1];
+                            hi += right.val[1] * weights[1];
+                            lo += vextq_f32(left.val[0], right.val[0], 1) * weights[2];
+                            hi += vextq_f32(right.val[0], vdupq_n_f32(row[16]), 1) * weights[2];
+                        }
+                    }
+                    float *dst = out + (size_t)co*Ho*Wo + oy*Wo + ox;
+                    vst1q_f32(dst, lo);
+                    vst1q_f32(dst + 4, hi);
                     ox += 7;
                     continue;
                 }
@@ -252,6 +282,38 @@ static void conv1x1(const float* in, int Ci, int HW, const float* w, const float
         }
         return;
     }
+#elif defined(__aarch64__) && defined(__ARM_NEON) && (defined(__GNUC__) || defined(__clang__))
+    /* Retain four output channels in registers across all input channels.
+     * Vector expressions preserve the compilation unit's FP contraction mode. */
+    typedef float V4 __attribute__((vector_size(16)));
+    if (Co % 4 == 0 && HW % 8 == 0) {
+        for (int co = 0; co < Co; co += 4) {
+            for (int i = 0; i < HW; i += 8) {
+                V4 lo[4], hi[4];
+                for (int k = 0; k < 4; k++) {
+                    float bias = b ? b[co+k] : 0;
+                    lo[k] = hi[k] = (V4){bias, bias, bias, bias};
+                }
+                for (int ci = 0; ci < Ci; ci++) {
+                    V4 x, y;
+                    const float* pixel = in + (size_t)ci*HW+i;
+                    memcpy(&x, pixel, sizeof(x));
+                    memcpy(&y, pixel+4, sizeof(y));
+                    for (int k = 0; k < 4; k++) {
+                        float weight = w[(size_t)(co+k)*Ci+ci];
+                        lo[k] += x * weight;
+                        hi[k] += y * weight;
+                    }
+                }
+                for (int k = 0; k < 4; k++) {
+                    float* dst = out + (size_t)(co+k)*HW+i;
+                    memcpy(dst, &lo[k], sizeof(V4));
+                    memcpy(dst + 4, &hi[k], sizeof(V4));
+                }
+            }
+        }
+        return;
+    }
 #endif
     /* Initialize output with bias */
     for (int co = 0; co < Co; co++) {
@@ -378,12 +440,10 @@ int detect_run_threshold(Detect* det, const uint8_t* rgb_hwc, int width, int hei
     if (W > INT_MAX / 16 / H) return -1;
     int h2=H/2, w2=W/2, h4=h2/2, w4=w2/2, h8=h4/2, w8=w4/2, h16=h8/2, w16=w8/2, h32=h16/2, w32=w16/2;
 
-    /* Workspace layout: dedicated buffers */
-    /* Peaks: stem 16 channels at stride two, backbone 64 at stride four. */
+    /* The stem and stride-four blocks are the high-water mark. Each needs
+     * two feature planes. The RGB input dies before the second plane is used. */
     size_t feature_slots = (size_t)16*h2*w2;
-    size_t object_slots = (size_t)h8*w8;
-    uint64_t needed = (uint64_t)3*H*W + 2 * (uint64_t)feature_slots + object_slots
-                  + (size_t)80*h8*w8 + (size_t)64*h16*w16 + (size_t)64*h32*w32;
+    uint64_t needed = 2 * (uint64_t)feature_slots;
     if (needed > SIZE_MAX / sizeof(float)) return -1;
     if (needed > det->work_size) {
         float *work = realloc(det->work, needed * sizeof(float));
@@ -391,15 +451,9 @@ int detect_run_threshold(Detect* det, const uint8_t* rgb_hwc, int width, int hei
         det->work = work;
         det->work_size = needed;
     }
-    float* wp = det->work;
-    float* inp  = wp; wp += 3*H*W;
-    float* a    = wp; wp += feature_slots;
-    float* b    = wp; wp += feature_slots;
-    float* c    = wp; wp += object_slots;
-    float* f8   = wp; wp += 64*h8*w8;    /* saved stride-8 */
-    float* f16  = wp; wp += 64*h16*w16;  /* saved stride-16 */
-    float* f32_ = wp; wp += 64*h32*w32;  /* saved stride-32 */
-    float* hd   = wp; wp += 16*h8*w8;    /* head scratch */
+    float* a = det->work;
+    float* b = a + feature_slots;
+    float* inp = b;
 
     /* uint8 HWC → float32 CHW [0..255] */
     if (W != width || H != height) memset(inp, 0, (size_t)3*H*W*sizeof(*inp));
@@ -439,6 +493,21 @@ int detect_run_threshold(Detect* det, const uint8_t* rgb_hwc, int width, int hei
     conv_dw(a, 64, h4, w4, T(10), T(11), 3, 1, 1, b);
     relu_(b, 64*h4*w4);
     maxpool2x2(b, 64, h4, w4, a); /* → [64, h8, w8] */
+
+    /* From stride eight onward, only the first quarter of either plane is
+     * needed for convolution. Keep the pyramid and head buffers in the tail. */
+    float* wp = b + (size_t)64*h8*w8;
+    float* c    = wp; wp += h8*w8;
+    float* f8   = wp; wp += 64*h8*w8;
+    float* f16  = wp; wp += 64*h16*w16;
+    float* f32_ = wp; wp += 64*h32*w32;
+    float* hd   = wp; wp += 16*h8*w8;
+    /* Each padded 32 by 32 tile uses 2640 of its 4096 floats so far and
+     * contributes 16 + 4 + 1 anchors across the three detector levels. */
+    _Static_assert(21 * sizeof(DetectFace) <= (4096 - 2640) * sizeof(float),
+                   "Detection candidates must fit in the feature plane");
+    _Static_assert(_Alignof(DetectFace) <= _Alignof(float), "Detection candidate alignment");
+    DetectFace* candidates = (DetectFace*)wp;
 
     /* model3: PW+DW+ReLU+PW+DW+ReLU */
     conv1x1(a, 64, h8*w8, T(43), T(42), 64, b);
@@ -496,10 +565,6 @@ int detect_run_threshold(Detect* det, const uint8_t* rgb_hwc, int width, int hei
     memcpy(f8, a, 64*h8*w8*sizeof(float));
 
     /* === HEADS + DECODE === */
-    size_t anchors = (size_t)h8*w8 + (size_t)h16*w16 + (size_t)h32*w32;
-    if (anchors == 0) return 0;
-    DetectFace *candidates = malloc(anchors * sizeof(*candidates));
-    if (!candidates) return -1;
     int nf = 0;
     struct { float* feat; int fh, fw, stride; } levels[3] = {
         {f8, h8, w8, 8}, {f16, h16, w16, 16}, {f32_, h32, w32, 32}
@@ -617,7 +682,6 @@ int detect_run_threshold(Detect* det, const uint8_t* rgb_hwc, int width, int hei
 
     if (nf > max_faces) nf = max_faces;
     memcpy(out, candidates, (size_t)nf * sizeof(*out));
-    free(candidates);
     return nf;
 }
 

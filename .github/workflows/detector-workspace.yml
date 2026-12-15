@@ -1,0 +1,54 @@
+name: Detector workspace
+on:
+  push:
+    paths:
+      - 'src/detect.c'
+      - 'include/detect.h'
+      - 'tests/detect_workspace.c'
+      - 'tests/check_detector_stem.c'
+      - 'tests/check_detector_workspace.sh'
+      - '.github/workflows/detector-workspace.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  detector:
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Export the pinned YuNet detector
+        run: |
+          python -m pip install numpy==2.3.5 onnx==1.18.0
+          curl -fsSL --retry 2 https://media.githubusercontent.com/media/opencv/opencv_zoo/f12e12798e8314f7c074a6656816c048dcc95b7a/models/face_detection_yunet/face_detection_yunet_2023mar.onnx -o "$RUNNER_TEMP/yunet.onnx"
+          echo "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4  $RUNNER_TEMP/yunet.onnx" | sha256sum --check
+          python tools/export_yunet_weights.py "$RUNNER_TEMP/yunet.onnx" "$RUNNER_TEMP/yunet.bin"
+          echo "bf2a36bd1a3be7310a1062a22726a089bfee79c29b3cac16e3ffe568d4433d69  $RUNNER_TEMP/yunet.bin" | sha256sum --check
+      - name: Check detector stem borders
+        run: |
+          for flag in fast off; do
+            cc -O3 -ffp-contract="$flag" -Iinclude tests/check_detector_stem.c -lm -o "$RUNNER_TEMP/stem"
+            "$RUNNER_TEMP/stem"
+          done
+      - name: Compare detector outputs and count allocations
+        run: |
+          lscpu
+          cc --version
+          reference=src/detect.c
+          if [[ "$GITHUB_REF_NAME" == facex/*workspace* ]]; then
+            git fetch --no-tags --depth=1 origin main
+            git rev-parse FETCH_HEAD
+            git show FETCH_HEAD:src/detect.c > "$RUNNER_TEMP/previous.c"
+            reference="$RUNNER_TEMP/previous.c"
+          fi
+          bash tests/check_detector_workspace.sh "$RUNNER_TEMP/yunet.bin" tests/test_face_160.raw "$reference"
