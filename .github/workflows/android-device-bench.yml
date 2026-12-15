@@ -39,7 +39,13 @@ jobs:
           "$bin/llvm-readelf" -dW "$out/facex-device-bench" | tee "$RUNNER_TEMP/dynamic.txt"
           grep -F 'Shared library: [libfacex.so]' "$RUNNER_TEMP/dynamic.txt"
           cp tests/test_face_160.raw docs/android-device-bench-zh.md LICENSE "$out/"
-          git rev-parse HEAD > "$out/REVISION"
+          {
+            echo "kit=$(git rev-parse HEAD)"
+            echo "integrated_runtime=7dfa6822ce2d22010db3d7f7bcc6bd931877cc0b"
+            echo "detector=9584c779ac4a1be78a6b55c38f1b7094b6e35cd4"
+            echo "detector_blob=$(git rev-parse HEAD:src/detect.c)"
+            echo "benchmark=681e7a7b5ea01a4d5c0f088642c59b232b0438d8"
+          } > "$out/REVISION"
       - name: Compare the dynamic Android pipeline with native Linux
         run: |
           cd "$GITHUB_WORKSPACE"
@@ -58,8 +64,15 @@ jobs:
           "$RUNNER_TEMP/reference" "$xs" "$detector" "$out/test_face_160.raw" 4
           "$RUNNER_TEMP/reference" "$xs" "$detector" "$out/test_face_160.raw" --verify "$RUNNER_TEMP/linux.bin"
           root="$RUNNER_TEMP/android-root"
-          qemu-aarch64 -L "$root" -E LD_LIBRARY_PATH="$out:$root/system/lib64" "$out/facex-device-bench" \
-            "$xs" "$detector" "$out/test_face_160.raw" --verify "$RUNNER_TEMP/android.bin"
+          android=(qemu-aarch64 -L "$root" -E LD_LIBRARY_PATH="$out:$root/system/lib64" "$out/facex-device-bench")
+          "${android[@]}" "$xs" "$detector" "$out/test_face_160.raw" 2 > "$RUNNER_TEMP/report.txt"
+          for field in ro.product.model ro.soc.model ro.board.platform ro.build.version.sdk; do
+            grep -Fq "$field=" "$RUNNER_TEMP/report.txt"
+          done
+          grep -q '^frame=160x160 faces=1 warmup=5 samples=2 median_ms=' "$RUNNER_TEMP/report.txt"
+          grep -q '^frame=640x480 faces=5 warmup=5 samples=2 median_ms=' "$RUNNER_TEMP/report.txt"
+          grep -Eq '^process_peak_rss_kib=[1-9][0-9]*$' "$RUNNER_TEMP/report.txt"
+          "${android[@]}" "$xs" "$detector" "$out/test_face_160.raw" --verify "$RUNNER_TEMP/android.bin"
           python3 tests/check_android_device_records.py "$RUNNER_TEMP/linux.bin" "$RUNNER_TEMP/android.bin"
           cd "$out"
           sha256sum facex-device-bench libfacex.so libfacex.a facex.h test_face_160.raw android-device-bench-zh.md LICENSE REVISION > SHA256SUMS
