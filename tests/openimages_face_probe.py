@@ -91,15 +91,19 @@ class Face(C.Structure):
 
 
 class Detector:
-    def __init__(self, library, weights):
+    def __init__(self, library, weights, threshold):
         self.lib = C.CDLL(str(library.resolve()))
         self.lib.detect_init.argtypes = [C.c_char_p]
         self.lib.detect_init.restype = C.c_void_p
         self.lib.detect_run.argtypes = [C.c_void_p, C.c_char_p, C.c_int, C.c_int, C.POINTER(Face), C.c_int]
         self.lib.detect_free.argtypes = [C.c_void_p]
+        self.lib.detect_set_score_threshold.argtypes = [C.c_void_p, C.c_float]
+        self.lib.detect_set_score_threshold.restype = None
         self.handle = self.lib.detect_init(bytes(weights))
         if not self.handle:
             raise ValueError("Detector initialization failed")
+        if threshold is not None:
+            self.lib.detect_set_score_threshold(self.handle, threshold)
         self.output = (Face * CAPACITY)()
 
     def run(self, data, width, height):
@@ -137,10 +141,10 @@ def bin_at_640(box, w, h):
     return "under32" if size < 32 else "32to63" if size < 64 else "64plus"
 
 
-def evaluate(root, weights, library, reference_library):
+def evaluate(root, weights, library, reference_library, threshold):
     manifest = json.loads((root / "manifest.json").read_text())
-    detector = Detector(library, weights)
-    reference = Detector(reference_library, weights) if reference_library else None
+    detector = Detector(library, weights, threshold)
+    reference = Detector(reference_library, weights, threshold) if reference_library else None
     results = defaultdict(Counter)
     times = defaultdict(list)
     records = 0
@@ -188,7 +192,8 @@ def evaluate(root, weights, library, reference_library):
             reference.close()
     for edge in SIZES:
         samples = times[edge]
-        result = dict(results[edge], edge=edge, images=len(samples), median_ms=round(median(samples),3),
+        result = dict(results[edge], edge=edge, threshold=threshold if threshold is not None else "default",
+                      images=len(samples), median_ms=round(median(samples),3),
                       p95_ms=round(sorted(samples)[math.ceil(.95*len(samples))-1],3))
         print("FaceBoxResult", json.dumps(result, sort_keys=True), flush=True)
     if reference:
@@ -210,11 +215,14 @@ def main():
     ev.add_argument("weights", type=Path)
     ev.add_argument("library", type=Path)
     ev.add_argument("--reference-library", type=Path)
+    ev.add_argument("--threshold", type=float)
     args = command.parse_args()
     if args.mode == "prepare":
         prepare(args.corpus, args.count)
     else:
-        evaluate(args.corpus, args.weights, args.library, args.reference_library)
+        if args.threshold is not None and not 0 <= args.threshold <= 1:
+            command.error("Threshold must be between zero and one")
+        evaluate(args.corpus, args.weights, args.library, args.reference_library, args.threshold)
 
 
 if __name__ == "__main__":

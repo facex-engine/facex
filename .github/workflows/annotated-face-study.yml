@@ -35,16 +35,20 @@ jobs:
           lscpu | head -20
           cpu=$(python -c 'import os; print(min(os.sched_getaffinity(0)))')
           taskset -c "$cpu" python tests/openimages_face_probe.py evaluate "$RUNNER_TEMP/corpus" "$RUNNER_TEMP/yunet.bin" "$RUNNER_TEMP/detect.so"
+      - name: Evaluate the lower detector score threshold
+        run: |
+          cpu=$(python -c 'import os; print(min(os.sched_getaffinity(0)))')
+          taskset -c "$cpu" python tests/openimages_face_probe.py evaluate "$RUNNER_TEMP/corpus" "$RUNNER_TEMP/yunet.bin" "$RUNNER_TEMP/detect.so" --threshold 0.3
       - name: Compare a specific detector revision
-        if: inputs.candidate != ''
         env:
-          CANDIDATE: ${{ inputs.candidate }}
+          CANDIDATE: ${{ inputs.candidate || '9584c779ac4a1be78a6b55c38f1b7094b6e35cd4' }}
         run: |
           [[ "$CANDIDATE" =~ ^[0-9a-f]{40}$ ]]
           git fetch --depth=1 --no-tags origin "$CANDIDATE"
           git show FETCH_HEAD:src/detect.c > "$RUNNER_TEMP/candidate.c"
           cc -std=gnu11 -O3 -march=armv8-a -fPIC -shared -Isrc -Iinclude "$RUNNER_TEMP/candidate.c" -lm -o "$RUNNER_TEMP/candidate.so"
-          python tests/openimages_face_probe.py evaluate "$RUNNER_TEMP/corpus" "$RUNNER_TEMP/yunet.bin" "$RUNNER_TEMP/detect.so" --reference-library "$RUNNER_TEMP/candidate.so"
+          cpu=$(python -c 'import os; print(min(os.sched_getaffinity(0)))')
+          taskset -c "$cpu" python tests/openimages_face_probe.py evaluate "$RUNNER_TEMP/corpus" "$RUNNER_TEMP/yunet.bin" "$RUNNER_TEMP/detect.so" --reference-library "$RUNNER_TEMP/candidate.so"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
