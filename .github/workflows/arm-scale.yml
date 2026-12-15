@@ -1,0 +1,35 @@
+name: ARM detector resolution study
+on:
+  push:
+    branches: [bench/edge/detector-scale-study]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  prepared:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare verified release weights
+        run: |
+          bash tests/prepare_edge_fixture.sh
+          python -m pip install Pillow==12.0.0
+      - name: Measure native inference and fixture coverage on one ARM CPU
+        run: |
+          uname -a
+          lscpu
+          gcc --version
+          gcc -O3 -march=armv8-a -DFACEX_FP32_ONLY -fPIC -shared -Iinclude \
+            src/{facex,detect,align,transformer_ops,threadpool_stub,weight_crypto}.c \
+            -lm -pthread -o "$RUNNER_TEMP/libfacex.so"
+          cpu=$(python -c 'import os; print(min(os.sched_getaffinity(0)))')
+          taskset -c "$cpu" python tests/edge_detector_scale.py "$RUNNER_TEMP/libfacex.so" \
+            "$RUNNER_TEMP/edgeface_xs_fp32.bin" "$RUNNER_TEMP/yunet.bin" tests/test_face_160.raw
