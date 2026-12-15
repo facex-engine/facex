@@ -54,6 +54,9 @@ async () => {
     check((await send({type: 'init', ...urls})).type === 'ready', 'Worker load');
     const reply = await send({type: 'detect', pixels: raw, W: 160, H: 160});
     check(reply.faces.length === 1 && reply.faces[0].score === faces[0].score, 'Worker detection');
+    const normalized = Float32Array.from(raw, x => x / 127.5 - 1);
+    const pipeline = await send({type: 'pipeline', detPixels: normalized, detW: 160, detH: 160});
+    check(JSON.stringify(pipeline.faces) === JSON.stringify(reply.faces), 'Normalized worker detection');
     const {emb} = await send({type: 'embed', pixels: new Float32Array(112 * 112 * 3)});
     check(emb.length === 512 && emb.some(x => x !== 0), 'Worker embedding');
   } finally {
