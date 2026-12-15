@@ -48,7 +48,7 @@ jobs:
           git show FETCH_HEAD:src/detect.c > "$RUNNER_TEMP/candidate.c"
           cc -std=gnu11 -O3 -march=armv8-a -fPIC -shared -Isrc -Iinclude "$RUNNER_TEMP/candidate.c" -lm -o "$RUNNER_TEMP/candidate.so"
           cpu=$(python -c 'import os; print(min(os.sched_getaffinity(0)))')
-          taskset -c "$cpu" python tests/openimages_face_probe.py evaluate "$RUNNER_TEMP/corpus" "$RUNNER_TEMP/yunet.bin" "$RUNNER_TEMP/detect.so" --reference-library "$RUNNER_TEMP/candidate.so"
+          taskset -c "$cpu" python tests/openimages_face_probe.py evaluate "$RUNNER_TEMP/corpus" "$RUNNER_TEMP/yunet.bin" "$RUNNER_TEMP/detect.so" --reference-library "$RUNNER_TEMP/candidate.so" --sizes 640 320
       - uses: actions/upload-artifact@v4
         if: always()
         with:

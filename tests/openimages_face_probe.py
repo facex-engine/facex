@@ -141,12 +141,13 @@ def bin_at_640(box, w, h):
     return "under32" if size < 32 else "32to63" if size < 64 else "64plus"
 
 
-def evaluate(root, weights, library, reference_library, threshold):
+def evaluate(root, weights, library, reference_library, threshold, sizes=SIZES):
     manifest = json.loads((root / "manifest.json").read_text())
     detector = Detector(library, weights, threshold)
     reference = Detector(reference_library, weights, threshold) if reference_library else None
     results = defaultdict(Counter)
     times = defaultdict(list)
+    candidate_times = defaultdict(list)
     records = 0
     different = Counter()
     changed_counts = Counter()
@@ -159,12 +160,20 @@ def evaluate(root, weights, library, reference_library, threshold):
                 rgb = image.convert("RGB")
             bins = [bin_at_640(box, *rgb.size) for box in photo["boxes"]]
             hits = {}
-            for edge in SIZES[order % 4:] + SIZES[:order % 4]:
+            for edge in sizes[order % len(sizes):] + sizes[:order % len(sizes)]:
                 w, h = [max(1, round(v * edge / max(rgb.size))) for v in rgb.size]
                 raw = rgb.resize((w, h), Image.Resampling.BILINEAR).tobytes()
+                if reference and order == 0:
+                    for _ in range(4):
+                        detector.run(raw, w, h)
+                        reference.run(raw, w, h)
+                if reference and order % 2:
+                    other, candidate_ms = reference.run(raw, w, h)
                 dets, latency = detector.run(raw, w, h)
                 if reference:
-                    other, _ = reference.run(raw, w, h)
+                    if order % 2 == 0:
+                        other, candidate_ms = reference.run(raw, w, h)
+                    candidate_times[edge].append(candidate_ms)
                     baseline = C.string_at(detector.output, len(dets) * C.sizeof(Face))
                     candidate = C.string_at(reference.output, len(other) * C.sizeof(Face))
                     if baseline != candidate:
@@ -190,12 +199,22 @@ def evaluate(root, weights, library, reference_library, threshold):
         detector.close()
         if reference:
             reference.close()
-    for edge in SIZES:
+    for edge in sizes:
         samples = times[edge]
         result = dict(results[edge], edge=edge, threshold=threshold if threshold is not None else "default",
                       images=len(samples), median_ms=round(median(samples),3),
                       p95_ms=round(sorted(samples)[math.ceil(.95*len(samples))-1],3))
         print("FaceBoxResult", json.dumps(result, sort_keys=True), flush=True)
+        if reference:
+            after = candidate_times[edge]
+            ratios = [b / a for a, b in zip(samples, after)]
+            pair = dict(edge=edge, photos=len(samples), baseline_median_ms=round(median(samples),3),
+                        candidate_median_ms=round(median(after),3),
+                        baseline_p95_ms=round(sorted(samples)[math.ceil(.95*len(samples))-1],3),
+                        candidate_p95_ms=round(sorted(after)[math.ceil(.95*len(after))-1],3),
+                        median_paired_ratio=round(median(ratios),5), candidate_faster=sum(x<1 for x in ratios),
+                        different_frames=different[edge])
+            print("PairedPhotoTimings", json.dumps(pair, sort_keys=True), flush=True)
     if reference:
         print("ReferenceComparison", json.dumps(dict(baseline_records=records,
               different_frames_by_edge=different, changed_counts_by_edge=changed_counts,
@@ -216,13 +235,16 @@ def main():
     ev.add_argument("library", type=Path)
     ev.add_argument("--reference-library", type=Path)
     ev.add_argument("--threshold", type=float)
+    ev.add_argument("--sizes", type=int, nargs="+", default=SIZES, choices=SIZES)
     args = command.parse_args()
     if args.mode == "prepare":
         prepare(args.corpus, args.count)
     else:
         if args.threshold is not None and not 0 <= args.threshold <= 1:
             command.error("Threshold must be between zero and one")
-        evaluate(args.corpus, args.weights, args.library, args.reference_library, args.threshold)
+        if 640 not in args.sizes or len(set(args.sizes)) != len(args.sizes):
+            command.error("Choose distinct sizes including the 640 pixel anchor")
+        evaluate(args.corpus, args.weights, args.library, args.reference_library, args.threshold, tuple(args.sizes))
 
 
 if __name__ == "__main__":
