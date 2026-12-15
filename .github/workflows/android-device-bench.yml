@@ -1,0 +1,78 @@
+name: Android device benchmark
+on:
+  push:
+    branches: [main, facex/android-device-benchmark, bench/edge/android-device-kit]
+    paths:
+      - 'src/**'
+      - 'include/**'
+      - 'tools/*android*.sh'
+      - 'tools/android_device_bench.c'
+      - 'tests/android_device_sysroot.sh'
+      - 'tests/check_android_device_records.py'
+      - '.github/workflows/android-device-bench.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      NDK_REVISION: 27.2.12479018
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Android ARM64 API 24 userspace and compiler
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "system-images;android-24;default;arm64-v8a" "ndk;$NDK_REVISION"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_REVISION" >> "$GITHUB_ENV"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-user android-sdk-libsparse-utils e2fsprogs
+          bash tests/android_device_sysroot.sh "$ANDROID_HOME/system-images/android-24/default/arm64-v8a/system.img" "$RUNNER_TEMP/android-root"
+      - name: Build and link the benchmark against the shipped shared library
+        run: |
+          out="$RUNNER_TEMP/device"
+          bash tools/build_android_arm64.sh "$out"
+          bash tools/build_android_device_bench.sh "$out"
+          bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "$bin/llvm-readelf" -dW "$out/facex-device-bench" | tee "$RUNNER_TEMP/dynamic.txt"
+          grep -F 'Shared library: [libfacex.so]' "$RUNNER_TEMP/dynamic.txt"
+          cp tests/test_face_160.raw docs/android-device-bench-zh.md LICENSE "$out/"
+          git rev-parse HEAD > "$out/REVISION"
+      - name: Compare the dynamic Android pipeline with native Linux
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          out="$RUNNER_TEMP/device"
+          xs="$RUNNER_TEMP/edgeface_xs_fp32.bin"
+          detector="$RUNNER_TEMP/yunet.bin"
+          curl -fsSL --retry 3 https://github.com/facex-engine/facex/releases/download/v1.0.0/edgeface_xs_fp32.bin -o "$xs"
+          echo "d23f7b3cf8bcda5e451b48cf012e7dc6c4963d5703fafb8893f956d0203691d8  $xs" | sha256sum -c
+          curl -fsSL --retry 3 https://media.githubusercontent.com/media/opencv/opencv_zoo/f12e12798e8314f7c074a6656816c048dcc95b7a/models/face_detection_yunet/face_detection_yunet_2023mar.onnx -o "$RUNNER_TEMP/yunet.onnx"
+          echo "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4  $RUNNER_TEMP/yunet.onnx" | sha256sum -c
+          python3 -m pip install numpy==2.3.5 onnx==1.18.0
+          python3 tools/export_yunet_weights.py "$RUNNER_TEMP/yunet.onnx" "$detector"
+          echo "bf2a36bd1a3be7310a1062a22726a089bfee79c29b3cac16e3ffe568d4433d69  $detector" | sha256sum -c
+          gcc -O3 -march=x86-64 -DFACEX_FP32_ONLY -Iinclude tools/android_device_bench.c \
+            src/{facex,detect,align,transformer_ops,threadpool_stub,weight_crypto}.c -lm -pthread -o "$RUNNER_TEMP/reference"
+          "$RUNNER_TEMP/reference" "$xs" "$detector" "$out/test_face_160.raw" 4
+          "$RUNNER_TEMP/reference" "$xs" "$detector" "$out/test_face_160.raw" --verify "$RUNNER_TEMP/linux.bin"
+          root="$RUNNER_TEMP/android-root"
+          android=(qemu-aarch64 -L "$root" -E LD_LIBRARY_PATH="$out:$root/system/lib64" "$out/facex-device-bench")
+          "${android[@]}" "$xs" "$detector" "$out/test_face_160.raw" 2 > "$RUNNER_TEMP/report.txt"
+          for field in ro.product.model ro.soc.model ro.board.platform ro.build.version.sdk; do
+            grep -Fq "$field=" "$RUNNER_TEMP/report.txt"
+          done
+          grep -q '^frame=160x160 faces=1 warmup=5 samples=2 median_ms=' "$RUNNER_TEMP/report.txt"
+          grep -q '^frame=640x480 faces=5 warmup=5 samples=2 median_ms=' "$RUNNER_TEMP/report.txt"
+          grep -Eq '^process_peak_rss_kib=[1-9][0-9]*$' "$RUNNER_TEMP/report.txt"
+          "${android[@]}" "$xs" "$detector" "$out/test_face_160.raw" --verify "$RUNNER_TEMP/android.bin"
+          python3 tests/check_android_device_records.py "$RUNNER_TEMP/linux.bin" "$RUNNER_TEMP/android.bin"
+          cd "$out"
+          sha256sum facex-device-bench libfacex.so libfacex.a facex.h test_face_160.raw android-device-bench-zh.md LICENSE REVISION > SHA256SUMS
+      - name: Upload the checked device kit
+        uses: actions/upload-artifact@v4
+        with:
+          name: facex-android-device-bench
+          path: ${{ runner.temp }}/device
+          retention-days: 14

@@ -14,3 +14,5 @@ bash tools/build_android_arm64.sh build/android/arm64-v8a
 识别需要本地的 `edgeface_xs_fp32.bin`。将权重放在应用可直接读取的文件路径，然后调用 `facex_init(path, NULL, NULL)`。识别已对齐的人脸时，将 112 × 112 的 RGB 图像按 HWC 排列并归一化到 [−1, 1]，调用 `facex_embed` 获取 512 个浮点数。检测原始图像还需要本地 YuNet 权重，并在初始化时传入其路径。推理结束后调用 `facex_free`。模型文件单独分发。
 
 持续集成验证共享库的依赖、公开符号和 16 KiB ELF 段对齐，并用官方 XS 权重比较八个输入在 Android ARM64 静态测试程序与 Linux FP32 参考程序上的输出。Android ARM64 测试程序通过 QEMU 用户模式运行。真机延迟、功耗、APK 打包和厂商 NPU 需要在目标设备上单独验证。
+
+在真机上测量单人和五人场景的 p95 与峰值内存，请参考[离线设备测试说明](android-device-bench-zh.md)。
