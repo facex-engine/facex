@@ -1,7 +1,14 @@
 name: Android ARM64 offline recognition
 on:
   push:
-    branches: [bench/edge/android-arm64-smoke]
+    branches: [main, bench/edge/android-arm64-smoke]
+    paths:
+      - 'src/**'
+      - 'include/**'
+      - 'tools/build_android_arm64.sh'
+      - 'tests/android_arm64_probe.c'
+      - 'tests/check_android_arm64.py'
+      - '.github/workflows/android-arm64.yml'
   workflow_dispatch:
 
 permissions:
@@ -32,7 +39,7 @@ jobs:
           "$cc" --version
           qemu-aarch64 --version
           "$cc" -Iinclude -O2 tests/android_arm64_probe.c -L"$RUNNER_TEMP/arm64-v8a" -lfacex -o "$RUNNER_TEMP/dynamic-probe"
-          "$cc" -Iinclude -O2 -static tests/android_arm64_probe.c "$RUNNER_TEMP/arm64-v8a/libfacex.a" -lm -o "$RUNNER_TEMP/static-probe"
+          "$cc" -Iinclude -O2 -static -fno-emulated-tls -DFACEX_STATIC_BIONIC_PROBE tests/android_arm64_probe.c "$RUNNER_TEMP/arm64-v8a/libfacex.a" -lm -o "$RUNNER_TEMP/static-probe"
           gcc -O3 -march=x86-64 -DFACEX_FP32_ONLY -Iinclude tests/android_arm64_probe.c \
             src/{facex,detect,align,transformer_ops,threadpool_stub,weight_crypto}.c -lm -pthread -o "$RUNNER_TEMP/reference"
           weights="$RUNNER_TEMP/edgeface_xs_fp32.bin"
