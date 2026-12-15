@@ -127,9 +127,8 @@
   </div>
 
   <div class="info">
-    <p><strong>How it works.</strong> Every animation frame we call
-    <code>sdk.detect(video)</code>, get a bounding box + 5 keypoints
-    (eyes, nose, mouth corners), then position the mask at the eye-midpoint,
+    <p><strong>How it works.</strong> Each frame we detect faces and use
+    five keypoints (eyes, nose, mouth corners) to position the mask at the eye-midpoint,
     sized to the inter-eye distance, rotated by the eye-line angle.</p>
     <p><strong>Lock to me.</strong> Saves a 512-dim embedding of your current face.
     After that, the mask only follows the face whose embedding is closest
@@ -156,10 +155,9 @@ const btnStop  = $('btnStop');
 
 let sdk = null;
 let stream = null;
-let running = false;
+let stopLoop = null;
 let refEmbedding = null;
 let selectedMask = '🎭';
-let lastDetectMs = 0;
 let frames = 0;
 let lastFpsT = performance.now();
 let fps = 0;
@@ -237,12 +235,27 @@ function toLayerCoords(face) {
 
 // ---- detection loop
 function startLoop() {
-  running = true;
+  if (stopLoop) return;
+  const useVideoFrames = typeof video.requestVideoFrameCallback === 'function' &&
+                         typeof video.cancelVideoFrameCallback === 'function';
+  let pending;
+  function schedule() {
+    pending = useVideoFrames ? video.requestVideoFrameCallback(tick) : requestAnimationFrame(tick);
+  }
+  function stop() {
+    stopLoop = null;
+    if (useVideoFrames) video.cancelVideoFrameCallback(pending);
+    else cancelAnimationFrame(pending);
+  }
+  stopLoop = stop;
+  frames = fps = 0;
+  lastFpsT = performance.now();
   const tick = () => {
-    if (!running) return;
+    if (stopLoop !== stop) return;
     const t0 = performance.now();
-    let faces = sdk.detect(video);
-    lastDetectMs = performance.now() - t0;
+    // process() already detects every face before computing the embeddings.
+    const result = refEmbedding ? sdk.process(video) : null;
+    const faces = result ? result.faces : sdk.detect(video);
     frames++;
     if (t0 - lastFpsT > 500) {
       fps = Math.round(frames * 1000 / (t0 - lastFpsT));
@@ -251,12 +264,10 @@ function startLoop() {
 
     // Identity gating
     let pick = null;
-    if (refEmbedding && faces.length > 0) {
-      const r = sdk.process(video);   // gives embeddings too
-      faces = r.faces;
+    if (result) {
       let bestSim = -1, bestIdx = -1;
-      for (let i = 0; i < r.embeddings.length; i++) {
-        const sim = sdk.cosSim(r.embeddings[i], refEmbedding);
+      for (let i = 0; i < result.embeddings.length; i++) {
+        const sim = sdk.cosSim(result.embeddings[i], refEmbedding);
         if (sim > bestSim) { bestSim = sim; bestIdx = i; }
       }
       if (bestSim > 0.3) pick = { face: faces[bestIdx], sim: bestSim };
@@ -270,6 +281,7 @@ function startLoop() {
       pick = { face: faces[bestIdx], sim: null };
     }
 
+    const analysisMs = performance.now() - t0;
     if (pick) {
       const c = toLayerCoords(pick.face);
       const cx = (c.eyeL.x + c.eyeR.x) / 2;
@@ -291,7 +303,7 @@ function startLoop() {
 
     const tags = [
       `faces: ${faces.length}`,
-      `${lastDetectMs.toFixed(0)} ms`,
+      `analysis: ${analysisMs.toFixed(0)} ms`,
       `${fps} fps`,
     ];
     if (refEmbedding) tags.push(pick && pick.sim != null
@@ -299,26 +311,27 @@ function startLoop() {
       : 'no match');
     setHUD(tags);
 
-    requestAnimationFrame(tick);
+    schedule();
   };
-  requestAnimationFrame(tick);
+  schedule();
 }
 
 // ---- buttons
 btnStart.onclick = async () => {
+  btnStart.disabled = true;
   try {
     stream = await navigator.mediaDevices.getUserMedia({
       video: { width: 640, height: 480, facingMode: 'user' },
     });
     video.srcObject = stream;
     await new Promise(r => video.onloadedmetadata = r);
-    btnStart.disabled = true;
     btnLock.disabled  = false;
     btnStop.style.display = '';
     btnStop.disabled = false;
     setStatus(`camera on (${video.videoWidth}x${video.videoHeight})`, 'ready');
     startLoop();
   } catch (e) {
+    btnStart.disabled = false;
     setStatus('camera error: ' + e.message, 'error');
   }
 };
@@ -340,7 +353,7 @@ btnUnlock.onclick = () => {
   setStatus('unlocked — mask follows any face', 'ready');
 };
 btnStop.onclick = () => {
-  running = false;
+  if (stopLoop) stopLoop();
   if (stream) stream.getTracks().forEach(t => t.stop());
   video.srcObject = null;
   maskEl.style.opacity = '0';

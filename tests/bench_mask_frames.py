@@ -1,0 +1,109 @@
+"""Compare synchronous mask demo callbacks in a browser on identical paused video frames."""
+import argparse
+import functools
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import json
+import math
+from pathlib import Path
+import platform
+import statistics
+import subprocess
+from tempfile import TemporaryDirectory
+from threading import Thread
+
+from PIL import Image
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+POSITIONS = [(40, 50), (245, 50), (455, 50), (120, 270), (380, 270)]
+
+
+def make_clip(directory, count):
+    tile = Image.frombytes("RGB", (160, 160), (ROOT / "tests/test_face_160.raw").read_bytes())
+    frames = []
+    for i in range(6):
+        canvas = Image.new("RGB", (640, 480))
+        for x, y in POSITIONS[:count]:
+            canvas.paste(tile, (x + 2 * i, y + i))
+        frames.append(canvas.tobytes())
+    subprocess.run([
+        "ffmpeg", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
+        "-s", "640x480", "-r", "5", "-i", "pipe:0", "-an", "-c:v", "libx264",
+        "-threads", "1", "-crf", "12", "-g", "1", "-pix_fmt", "yuv420p",
+        "-movflags", "+faststart", str(directory / f"{count}.mp4"),
+    ], input=b"".join(frames), check=True)
+
+
+def benchmark(browser, url, rounds):
+    pages = {}
+    driver = (ROOT / "tests/bench_mask_frames.js").read_text()
+    for revision in ("before", "after"):
+        page = browser.new_page(viewport={"width": 1000, "height": 800})
+        page.goto(f"{url}/{revision}.html")
+        page.wait_for_function("sdk?.ready || document.querySelector('#status').classList.contains('error')")
+        if not page.evaluate("sdk.ready"):
+            raise RuntimeError(page.locator("#status").text_content())
+        page.evaluate(driver)
+        pages[revision] = page
+    for count in (1, 5):
+        outputs = []
+        for page in pages.values():
+            page.evaluate("n => maskBench.scene(n)", count)
+            result = page.evaluate("() => maskBench.run(6, true)")
+            for output in result["outputs"]:
+                if len(output["scores"]) != count or output["faces"] != f"faces: {count}":
+                    raise RuntimeError(f"Expected {count} faces, observed {output}")
+            outputs.append(result["outputs"])
+        if outputs[0] != outputs[1]:
+            raise RuntimeError(f"Mask choice, score or overlay changed on the {count} face clip")
+        samples = {key: [] for key in pages}
+        for i in range(rounds):
+            for key in list(pages)[::1 if i % 2 == 0 else -1]:
+                result = pages[key].evaluate("() => maskBench.run(6, false)")
+                samples[key].extend(result["samples"])
+        summary = {key: {"p50_ms": statistics.median(values),
+                         "p95_ms": sorted(values)[math.ceil(.95 * len(values)) - 1]}
+                   for key, values in samples.items()}
+        print(json.dumps({"faces": count, "compared_frames": 6, "mismatches": 0,
+                          "samples_per_version": rounds * 6, **summary}), flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("detector", type=Path)
+    parser.add_argument("embedder", type=Path)
+    parser.add_argument("--baseline", type=Path, required=True, help="Previous demo_mask.html")
+    parser.add_argument("--browser", choices=["chromium", "webkit"], default="chromium")
+    parser.add_argument("--executable", help="Browser executable override")
+    parser.add_argument("--rounds", type=int, default=8, help="Six frames per round per revision")
+    args = parser.parse_args()
+    if args.rounds < 1:
+        parser.error("--rounds must be positive")
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        for asset in (ROOT / "wasm").iterdir():
+            if asset.suffix in {".js", ".wasm"}:
+                (root / asset.name).symlink_to(asset)
+        for name, source in [("before.html", args.baseline), ("after.html", ROOT / "wasm/demo_mask.html"),
+                             ("yunet_fp32.bin", args.detector), ("edgeface_xs_fp32.bin", args.embedder)]:
+            (root / name).symlink_to(source.resolve(strict=True))
+        for count in (1, 5):
+            make_clip(root, count)
+        handler = functools.partial(SimpleHTTPRequestHandler, directory=directory)
+        with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with sync_playwright() as playwright:
+                    browser = getattr(playwright, args.browser).launch(executable_path=args.executable)
+                    print(json.dumps({"browser": args.browser, "version": browser.version,
+                                      "platform": platform.platform(), "cpu": platform.machine()}), flush=True)
+                    benchmark(browser, f"http://127.0.0.1:{server.server_port}", args.rounds)
+                    browser.close()
+            finally:
+                server.shutdown()
+                thread.join()
+
+
+if __name__ == "__main__":
+    main()

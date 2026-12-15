@@ -122,7 +122,24 @@ jobs:
       - name: Run the distributed package in Chromium and a Web Worker
         run: |
           node --input-type=module -e "import * as sdk from './wasm/index.js'; for (const n of ['FaceXSDK','alignFace','LivenessDetector','loadWeightsCached','checkWasmSimd','checkBrowserSupport']) if (typeof sdk[n] !== 'function') throw Error(n); if (!sdk.checkWasmSimd()) throw Error('SIMD')"
+          node tests/check_mask_demo.cjs
+          node tests/check_worker_pixels.cjs
           python tests/check_browser_sdk.py weights/yunet_fp32.bin data/edgeface_xs_fp32.bin --chromium "$(command -v google-chrome)"
+      - name: Compare mask frame timings on browser benchmark branches
+        if: startsWith(github.ref, 'refs/heads/bench/browser/')
+        run: |
+          git fetch --no-tags --depth=1 origin main
+          git rev-parse FETCH_HEAD
+          git show FETCH_HEAD:wasm/demo_mask.html > "$RUNNER_TEMP/mask-before.html"
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg
+          fi
+          lscpu
+          args=(weights/yunet_fp32.bin data/edgeface_xs_fp32.bin --baseline "$RUNNER_TEMP/mask-before.html")
+          python tests/bench_mask_frames.py "${args[@]}" --browser chromium --executable "$(command -v google-chrome)"
+          python -m playwright install --with-deps webkit
+          python tests/bench_mask_frames.py "${args[@]}" --browser webkit
   macos:
     runs-on: macos-15
     timeout-minutes: 10

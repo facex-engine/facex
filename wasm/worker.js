@@ -12,9 +12,13 @@ importScripts('detect.js', 'facex.js', 'cache.js', 'facex-sdk.js');
 let engines, loading;
 
 function detect(pixels, w, h) {
-  const rgb = pixels instanceof Float32Array
-    ? Uint8Array.from(pixels, x => Math.max(0, Math.min(255, Math.round((x + 1) * 127.5))))
-    : pixels;
+  let rgb = pixels;
+  if (pixels instanceof Float32Array) {
+    rgb = new Uint8Array(pixels.length);
+    for (let i = 0; i < pixels.length; i++) {
+      rgb[i] = Math.max(0, Math.min(255, Math.round((pixels[i] + 1) * 127.5)));
+    }
+  }
   return facexDetectPixels(engines, rgb, w, h);
 }
 
