@@ -10,9 +10,15 @@
  * photo/screen attacks but not 3D masks or deepfakes.
  */
 
+const LIVENESS_MIN_FRAMES = 10;
+
 class LivenessDetector {
   constructor(options = {}) {
-    this.historySize = options.historySize || 30; // frames to track
+    const {historySize = 30} = options;
+    if (!Number.isInteger(historySize) || historySize < LIVENESS_MIN_FRAMES) {
+      throw new RangeError(`historySize must be an integer of at least ${LIVENESS_MIN_FRAMES} frames`);
+    }
+    this.historySize = historySize;
     this.motionThreshold = options.motionThreshold || 2.0; // pixels
     this.blinkThreshold = options.blinkThreshold || 0.22; // EAR ratio
 
@@ -46,8 +52,7 @@ class LivenessDetector {
     if (this._history.length > this.historySize)
       this._history.shift();
 
-    // Need at least 10 frames
-    if (this._history.length < 10) {
+    if (this._history.length < LIVENESS_MIN_FRAMES) {
       return { alive: false, confidence: 0.1, reason: 'Collecting frames...' };
     }
 

@@ -90,7 +90,7 @@ export interface CaptureResult {
 
 /** Options for LivenessDetector */
 export interface LivenessOptions {
-  /** Number of frames to keep in history (default: 30) */
+  /** Number of frames to keep in history. Must be an integer of at least 10. Defaults to 30. */
   historySize?: number;
   /** Minimum motion in pixels to consider alive (default: 2.0) */
   motionThreshold?: number;

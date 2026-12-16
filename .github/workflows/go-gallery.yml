@@ -121,6 +121,7 @@ jobs:
           ./example_mfn "$RUNNER_TEMP/nano.bin"
       - name: Run the distributed package in Chromium and a Web Worker
         run: |
+          node tests/check_liveness_history.cjs
           node --input-type=module -e "import * as sdk from './wasm/index.js'; for (const n of ['FaceXSDK','alignFace','LivenessDetector','loadWeightsCached','checkWasmSimd','checkBrowserSupport']) if (typeof sdk[n] !== 'function') throw Error(n); if (!sdk.checkWasmSimd()) throw Error('SIMD')"
           python tests/check_browser_sdk.py weights/yunet_fp32.bin data/edgeface_xs_fp32.bin --chromium "$(command -v google-chrome)"
   macos:
