@@ -6,6 +6,10 @@ FaceX detects faces, aligns them using five landmarks and computes recognition e
 
 [Live demo](https://facex-engine.github.io/facex/demo/) · [Releases](https://github.com/facex-engine/facex/releases) · [Python SDK](python/README.md) · [Browser SDK](wasm/README.md) · [Go package](go/facex) · [Benchmarks and experiments](docs/research)
 
+## FaceX Enterprise
+
+FaceX Enterprise is in development. For commercial integration inquiries, email [bauratynov@gmail.com](mailto:bauratynov@gmail.com?subject=FaceX%20Enterprise) with your target hardware, gallery size and latency requirements. For model licensing questions, see [Licensing and provenance](#licensing-and-provenance).
+
 ## Choose an integration
 
 | Goal | Entry point | Data contract |
